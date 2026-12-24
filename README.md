@@ -28,7 +28,7 @@ authenticated participant.
 
 ## Scope
 
-Provider role only, for this bootstrap. See [`ARCHITECTURE.md`](ARCHITECTURE.md)
+Both roles, provider and consumer. See [`ARCHITECTURE.md`](ARCHITECTURE.md)
 for the full scope statement (implemented vs. stubbed vs. out of scope) and
 a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
 
@@ -48,7 +48,7 @@ a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
   `.../start`, `.../completion`, `.../termination`, `.../suspension`) and a
   `TransferProcess` state machine matching the spec's state descriptions.
   A transfer needs an agreement this connector has finalized.
-- **Data Plane Signaling** (`1.0-RC4`, provider side): optional. On, data
+- **Data Plane Signaling** (`1.0-RC4`): optional. On, data
   planes register themselves, each transfer request starts a data flow on
   the one that serves its `format`, the consumer is sent the resulting
   `DataAddress`, and suspending, resuming or ending the transfer does the
@@ -63,8 +63,11 @@ a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
   otherwise). See "DCP authentication" in `ARCHITECTURE.md`.
 - **Policy**: an always-allow stub — the provider agrees to every offer,
   with no ODRL constraint evaluation.
-- **Consumer role**: out of scope for this pass (no consumer HTTP surface,
-  no outbound negotiation/transfer initiation).
+- **Consumer role**: optional. A management API for this participant's own
+  systems reads other participants' catalogs, negotiates with them and
+  requests transfers. An agreement is verified only if it is what was asked
+  for. With DCP on it does not work yet against a provider that asks for
+  credentials. See "The consumer role" in `ARCHITECTURE.md`.
 
 ## Layout
 
@@ -155,12 +158,34 @@ curl -X PUT http://localhost:8081/signaling/v1/dataplanes \
 Turn DCP on along with signaling: without it, anyone who knows a finalized
 agreement id can request its data.
 
+The management API, for the consumer role, is configured with:
+
+| Variable | Meaning |
+|---|---|
+| `MANAGEMENT_BIND` | `address:port` of the management API (`/management/v1/...`), a listener of its own. Unset: it is off, and this connector can't be asked to act as a consumer. Keep it off public networks. |
+| `MANAGEMENT_TOKEN` | The bearer token its callers must present. Required with `MANAGEMENT_BIND`. |
+
+`BASE_URL` must be where providers can reach this connector: they call back
+there. To get data:
+
+```bash
+api=http://localhost:8082/management/v1
+ask() { curl -s -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' "$@"; }
+ask $api/catalog -d '{"providerId": "did:web:p.example", "providerAddress": "https://p.example/dsp/2025-1"}'
+# An offer of the catalog, with the dataset's id as its target:
+ask $api/negotiations -d '{"providerId": "did:web:p.example", "providerAddress": "https://p.example/dsp/2025-1",
+  "offer": {"@id": "offer-1", "@type": "Offer", "target": "dataset-1", "permission": [{"action": "use"}]}}'
+ask $api/negotiations/$id                  # until FINALIZED; then agreement."@id"
+ask $api/transfers -d '{"agreementId": "...", "format": "HttpData-PULL"}'
+ask $api/transfers/$transfer/data-address  # once STARTED
+```
+
 ### Data Plane Signaling TCK conformance
 
 `cargo test -p control-plane-http --test dps_tck -- --ignored --nocapture`
-runs the official TCK (`eclipsedataspacetck/dps-tck-runtime:1.3.0`, needs
-Docker). All five provider control plane tests (`CP_P`) pass; the five
-consumer ones (`CP_C`) fail, since that role is not implemented.
+runs the official TCK (`eclipsedataspacetck/dps-tck-runtime:1.3.3`, needs
+Docker). All its control plane tests pass, provider (`CP_P`) and consumer
+(`CP_C`).
 
 ### Dataspace Protocol TCK conformance
 
