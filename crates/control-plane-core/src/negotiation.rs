@@ -203,7 +203,11 @@ fn negotiation_ack_type() -> String {
 /// negotiation-affecting message is successfully processed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NegotiationAck {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "negotiation_ack_type")]
     pub type_: String,
@@ -222,7 +226,11 @@ fn contract_request_type() -> String {
 /// `ContractOfferMessage`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractRequestMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "contract_request_type")]
     pub type_: String,
@@ -245,7 +253,11 @@ fn contract_offer_type() -> String {
 /// never sends one (provider role only — see `../../../ARCHITECTURE.md`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractOfferMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "contract_offer_type")]
     pub type_: String,
@@ -266,7 +278,11 @@ fn contract_agreement_type() -> String {
 /// `Agreement`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractAgreementMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "contract_agreement_type")]
     pub type_: String,
@@ -284,7 +300,11 @@ fn contract_agreement_verification_type() -> String {
 /// Sent by a Consumer to verify acceptance of an Agreement.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractAgreementVerificationMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "contract_agreement_verification_type")]
     pub type_: String,
@@ -310,7 +330,11 @@ fn contract_negotiation_event_type() -> String {
 /// (`eventType: FINALIZED`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractNegotiationEventMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "contract_negotiation_event_type")]
     pub type_: String,
@@ -329,7 +353,11 @@ fn contract_negotiation_termination_type() -> String {
 /// Sent by either party to cancel a negotiation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractNegotiationTerminationMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "contract_negotiation_termination_type")]
     pub type_: String,
@@ -351,7 +379,11 @@ fn contract_negotiation_error_type() -> String {
 /// transition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractNegotiationError {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "contract_negotiation_error_type")]
     pub type_: String,

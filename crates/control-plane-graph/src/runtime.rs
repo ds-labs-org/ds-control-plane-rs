@@ -15,7 +15,7 @@
 use chrono::{DateTime, Utc};
 use control_plane_core::common::Agreement;
 use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
-use control_plane_core::transfer::{TransferProcess, TransferState};
+use control_plane_core::transfer::{DataFlow, FlowProgress, TransferProcess, TransferState};
 use oxigraph::model::{NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -45,7 +45,7 @@ pub struct Record<T> {
     pub modified: DateTime<Utc>,
 }
 
-fn runtime_graph() -> NamedNode {
+pub(crate) fn runtime_graph() -> NamedNode {
     iri(RUNTIME_GRAPH.to_string())
 }
 
@@ -83,7 +83,7 @@ fn is_finalized(r: &Reader<'_>, node: NamedOrBlankNodeRef<'_>) -> bool {
     )
 }
 
-fn named(nodes: Vec<NamedOrBlankNode>) -> Vec<NamedNode> {
+pub(crate) fn named(nodes: Vec<NamedOrBlankNode>) -> Vec<NamedNode> {
     nodes
         .into_iter()
         .filter_map(|n| match n {
@@ -151,6 +151,55 @@ fn read_negotiation(
     })
 }
 
+fn progress_name(progress: FlowProgress) -> &'static str {
+    match progress {
+        FlowProgress::Starting => "STARTING",
+        FlowProgress::Accepted => "ACCEPTED",
+        FlowProgress::Open => "OPEN",
+        FlowProgress::Closed => "CLOSED",
+    }
+}
+
+/// Whether the transfer `node` has a data flow that is not `CLOSED`. An
+/// unreadable one counts as open: losing it would leave access running.
+fn has_open_flow(r: &Reader<'_>, node: NamedOrBlankNodeRef<'_>) -> bool {
+    !matches!(
+        r.opt_str(node, &dscp("flowProgress"))
+            .as_ref()
+            .map(Option::as_deref),
+        Ok(None | Some("CLOSED"))
+    )
+}
+
+/// Whether a flow on the data plane `id` is not `CLOSED`.
+pub(crate) fn has_open_flow_on(r: &Reader<'_>, id: &str) -> Result<bool, GraphError> {
+    Ok(r.subjects_with_str(&dscp("dataplaneId"), id)?
+        .iter()
+        .any(|n| has_open_flow(r, n.as_ref())))
+}
+
+fn read_flow(
+    r: &Reader<'_>,
+    node: NamedOrBlankNodeRef<'_>,
+) -> Result<Option<DataFlow>, GraphError> {
+    let Some(data_plane_id) = r.opt_str(node, &dscp("dataplaneId"))? else {
+        return Ok(None);
+    };
+    let value = r.str(node, &dscp("flowProgress"))?;
+    let progress =
+        serde_json::from_value(serde_json::Value::String(value.clone())).map_err(|_| {
+            GraphError::Invalid {
+                node: node.to_string(),
+                property: dscp("flowProgress"),
+                value,
+            }
+        })?;
+    Ok(Some(DataFlow {
+        data_plane_id,
+        progress,
+    }))
+}
+
 fn write_transfer(
     t: &TransferProcess,
 ) -> Result<(NamedNode, Vec<oxigraph::model::Quad>), GraphError> {
@@ -167,6 +216,19 @@ fn write_transfer(
         dscp("participantDid"),
         t.participant_id.as_deref(),
     );
+    w.add_opt_str(
+        node.clone(),
+        dspace("callbackAddress"),
+        t.callback_address.as_deref(),
+    );
+    if let Some(flow) = &t.data_flow {
+        w.add_str(node.clone(), dscp("dataplaneId"), &flow.data_plane_id);
+        w.add_str(
+            node.clone(),
+            dscp("flowProgress"),
+            progress_name(flow.progress),
+        );
+    }
     w.add_date_time(node.clone(), dcterms("modified"), Utc::now());
     Ok((node, w.quads))
 }
@@ -181,6 +243,8 @@ fn read_transfer(r: &Reader<'_>, node: &NamedNode) -> Result<Record<TransferProc
             agreement_id: r.str(s, &dspace("agreementId"))?,
             format: r.str(s, &dcterms("format"))?,
             participant_id: r.opt_str(s, &dscp("participantDid"))?,
+            callback_address: r.opt_str(s, &dspace("callbackAddress"))?,
+            data_flow: read_flow(r, s)?,
         },
         modified: r.date_time(s, &dcterms("modified"))?,
     })
@@ -335,7 +399,7 @@ impl ControlPlaneGraph {
 
     /// Stores `transfer`, replacing any record with the same `providerPid`,
     /// then evicts the least recently modified transfers past
-    /// [`MAX_TRANSFERS`].
+    /// [`MAX_TRANSFERS`], those whose data flow still runs last.
     pub fn put_transfer(&self, transfer: &TransferProcess) -> Result<(), GraphError> {
         let _guard = self.write_guard();
         let (node, quads) = write_transfer(transfer)?;
@@ -346,7 +410,7 @@ impl ControlPlaneGraph {
             &dspace("TransferProcess"),
             MAX_TRANSFERS,
             node.as_ref().into(),
-            |_, _| false,
+            has_open_flow,
         )
     }
 

@@ -12,7 +12,11 @@ fn catalog_request_type() -> String {
 /// Sent by a Consumer to a Catalog Service to request its `Catalog`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogRequestMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "catalog_request_type")]
     pub type_: String,
@@ -30,7 +34,11 @@ fn dataset_request_type() -> String {
 /// Sent by a Consumer to request a single named `Dataset`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatasetRequestMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "dataset_request_type")]
     pub type_: String,
@@ -95,7 +103,11 @@ pub struct Dataset {
 /// one is itself a JSON-LD document and carries its own `@context`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatasetDocument {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(flatten)]
     pub dataset: Dataset,
@@ -118,7 +130,11 @@ fn catalog_type() -> String {
 /// zero to many `Dataset`s and one to many `DataService`s.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Catalog {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@id")]
     pub id: String,
@@ -138,7 +154,11 @@ fn catalog_error_type() -> String {
 /// requester.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogError {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "catalog_error_type")]
     pub type_: String,

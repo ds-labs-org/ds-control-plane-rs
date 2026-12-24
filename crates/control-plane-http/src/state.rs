@@ -12,6 +12,7 @@ use control_plane_graph::{ConnectorSettings, ControlPlaneGraph, GraphError};
 
 use crate::callback::Callbacks;
 use crate::config::Config;
+use crate::flow::DataPlanes;
 
 /// The dataset id the catalog is seeded with when the settings graph holds
 /// no datasets yet — see `../../../ARCHITECTURE.md` for why per-test
@@ -31,6 +32,8 @@ pub struct AppState {
     pub graph: Arc<ControlPlaneGraph>,
     /// Sends this Provider's messages to Consumers' callback addresses.
     pub callbacks: Callbacks,
+    /// Signals the data planes that run transfers (`config.signaling`).
+    pub data_planes: DataPlanes,
     /// DCP authentication of counterparties (`config.dcp`), with this
     /// connector's own DCP identity. `None`: DSP endpoints are
     /// unauthenticated.
@@ -74,6 +77,7 @@ impl AppState {
             settings,
             graph: Arc::new(graph),
             callbacks: Callbacks::new(dcp.clone()),
+            data_planes: DataPlanes::default(),
             dcp,
         })
     }

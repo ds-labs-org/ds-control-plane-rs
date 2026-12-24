@@ -9,14 +9,17 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::{Extension, Json};
+use control_plane_core::common::Agreement;
 use control_plane_core::transfer::{
-    TransferCompletionMessage, TransferErrorMessage, TransferProcess, TransferRequestMessage,
-    TransferStartMessage, TransferState, TransferSuspensionMessage, TransferTerminationMessage,
+    DataFlow, FlowProgress, TransferCompletionMessage, TransferErrorMessage, TransferProcess,
+    TransferRequestMessage, TransferStartMessage, TransferState, TransferSuspensionMessage,
+    TransferTerminationMessage,
 };
 
 use control_plane_graph::GraphError;
 
 use crate::auth::Participant;
+use crate::flow::{self, SignalError};
 use crate::state::AppState;
 
 fn store_error(
@@ -100,10 +103,40 @@ pub async fn get_transfer(
 
 const OTHER_PARTICIPANT: &str = "the transfer process belongs to another participant";
 
+/// The data plane failed: the transfer is as it was.
+fn data_plane_error(provider_pid: &str, error: &SignalError) -> axum::response::Response {
+    tracing::warn!(%provider_pid, %error, "the data plane did not follow");
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(TransferErrorMessage::new(
+            Some(provider_pid.to_string()),
+            None,
+            "502",
+            "the data plane could not do this; the transfer is unchanged",
+        )),
+    )
+        .into_response()
+}
+
+fn bad_request(transfer: &TransferProcess, reason: String) -> axum::response::Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(TransferErrorMessage::new(
+            Some(transfer.provider_pid.clone()),
+            Some(transfer.consumer_pid.clone()),
+            "400",
+            reason,
+        )),
+    )
+        .into_response()
+}
+
 /// What [`initiate_transfer`] found for the requested agreement.
 enum Grant {
     /// Finalized and granted to the caller: the transfer was stored.
-    Granted,
+    Granted(Box<Agreement>),
+    /// No registered data plane serves the requested `format`.
+    NoDataPlane,
     /// No finalized agreement with that id.
     NoAgreement,
     /// Finalized, but granted to another participant.
@@ -116,6 +149,11 @@ enum Grant {
 /// any other is a `TransferError` 400. With DCP on, the agreement's
 /// `assignee` must also be the authenticated participant, or it is a 403;
 /// the transfer is then bound to that participant.
+///
+/// With signaling on, the request also needs a `callbackAddress` and a
+/// `format` some registered data plane serves; that data plane is then told
+/// to start ([`flow::begin`]), and the consumer gets the
+/// `TransferStartMessage` at its callback address.
 pub async fn initiate_transfer(
     State(state): State<Arc<AppState>>,
     Extension(participant): Extension<Participant>,
@@ -129,33 +167,64 @@ pub async fn initiate_transfer(
         msg.format,
     );
     transfer.participant_id = participant.0.clone();
-    let stored = transfer.clone();
+    transfer.callback_address = msg.callback_address;
+    let signaling = state.config.signaling.is_some();
+    if signaling {
+        let usable = match &transfer.callback_address {
+            Some(callback) => crate::callback::check(callback, &transfer.consumer_pid),
+            None => Err("callbackAddress is needed to send the data address".to_string()),
+        };
+        if let Err(reason) = usable {
+            return bad_request(&transfer, reason);
+        }
+    }
+    let mut stored = transfer.clone();
     let result = state
         .with_graph(move |g| match g.agreement(&stored.agreement_id)? {
             Some(a) if !participant.may_act_on(Some(&a.assignee)) => Ok(Grant::OtherAssignee),
-            Some(_) => g.put_transfer(&stored).map(|()| Grant::Granted),
+            Some(a) => {
+                if signaling {
+                    let Some(plane) = g.data_plane_for(&stored.format)? else {
+                        return Ok(Grant::NoDataPlane);
+                    };
+                    stored.data_flow = Some(DataFlow {
+                        data_plane_id: plane.id,
+                        progress: FlowProgress::Starting,
+                    });
+                }
+                g.put_transfer(&stored)
+                    .map(|()| Grant::Granted(Box::new(a)))
+            }
             None => Ok(Grant::NoAgreement),
         })
         .await;
     match result {
-        Ok(Grant::Granted) => (StatusCode::CREATED, Json(transfer.to_ack())).into_response(),
+        Ok(Grant::Granted(agreement)) => {
+            if signaling {
+                tokio::spawn(flow::begin(
+                    Arc::downgrade(&state),
+                    transfer.provider_pid.clone(),
+                    *agreement,
+                    msg.data_address,
+                ));
+            }
+            (StatusCode::CREATED, Json(transfer.to_ack())).into_response()
+        }
+        Ok(Grant::NoDataPlane) => {
+            let reason = format!("no data plane serves the format '{}'", transfer.format);
+            bad_request(&transfer, reason)
+        }
         Ok(Grant::OtherAssignee) => forbidden(
             &transfer.provider_pid,
             "the contract agreement was granted to another participant",
         ),
-        Ok(Grant::NoAgreement) => (
-            StatusCode::BAD_REQUEST,
-            Json(TransferErrorMessage::new(
-                Some(transfer.provider_pid.clone()),
-                Some(transfer.consumer_pid.clone()),
-                "400",
-                format!(
-                    "no finalized contract agreement '{}'",
-                    transfer.agreement_id
-                ),
-            )),
-        )
-            .into_response(),
+        Ok(Grant::NoAgreement) => {
+            let reason = format!(
+                "no finalized contract agreement '{}'",
+                transfer.agreement_id
+            );
+            bad_request(&transfer, reason)
+        }
         Err(e) => store_error(
             Some(&transfer.provider_pid),
             Some(&transfer.consumer_pid),
@@ -164,14 +233,62 @@ pub async fn initiate_transfer(
     }
 }
 
-/// `POST {dsp}/transfers/:providerPid/start`.
+/// The transfer `provider_pid` when its data plane must act before it may
+/// go from `from` to `to`; `Ok(None)` when it has no data flow. The checks
+/// [`transition`] makes come first, so that a refused message never reaches
+/// the data plane.
+async fn signaled(
+    state: &Arc<AppState>,
+    participant: &Participant,
+    provider_pid: &str,
+    from: TransferState,
+    to: TransferState,
+) -> Result<Option<TransferProcess>, Box<axum::response::Response>> {
+    let pid = provider_pid.to_string();
+    match state.with_graph(move |g| g.transfer(&pid)).await {
+        Ok(Some(t)) if !participant.may_act_on(t.participant_id.as_deref()) => {
+            Err(Box::new(forbidden(provider_pid, OTHER_PARTICIPANT)))
+        }
+        Ok(Some(t)) if t.data_flow.is_none() => Ok(None),
+        Ok(Some(t)) if t.state == from => Ok(Some(t)),
+        Ok(Some(t)) => Err(Box::new(
+            bad_transition(provider_pid, &t.consumer_pid, t.state, to).into_response(),
+        )),
+        Ok(None) => Err(Box::new(not_found(provider_pid).into_response())),
+        Err(e) => Err(Box::new(store_error(Some(provider_pid), None, e))),
+    }
+}
+
+/// `POST {dsp}/transfers/:providerPid/start`: the consumer resumes a
+/// transfer. With a data flow, the data plane resumes first and the
+/// consumer is sent the new address.
 pub async fn start_transfer(
     State(state): State<Arc<AppState>>,
     Extension(participant): Extension<Participant>,
     Path(provider_pid): Path<String>,
-    Json(_msg): Json<TransferStartMessage>,
+    Json(msg): Json<TransferStartMessage>,
 ) -> impl IntoResponse {
-    transition(&state, participant, &provider_pid, TransferState::Started).await
+    let to = TransferState::Started;
+    let from = TransferState::Suspended;
+    let transfer = match signaled(&state, &participant, &provider_pid, from, to).await {
+        Ok(None) => return transition(&state, participant, &provider_pid, to).await,
+        Ok(Some(transfer)) => transfer,
+        Err(response) => return *response,
+    };
+    let address = match flow::resume_flow(&state, &provider_pid, msg.data_address).await {
+        Ok(address) => address,
+        Err(error) => return data_plane_error(&provider_pid, &error),
+    };
+    let response = transition(&state, participant, &provider_pid, to).await;
+    if response.status().is_success() && address.is_some() {
+        let weak = Arc::downgrade(&state);
+        let resumed = TransferProcess {
+            state: to,
+            ..transfer
+        };
+        tokio::spawn(async move { flow::send_start(&weak, resumed, address).await });
+    }
+    response
 }
 
 /// `POST {dsp}/transfers/:providerPid/completion`.
@@ -200,16 +317,40 @@ pub async fn terminate_transfer(
     .await
 }
 
-/// `POST {dsp}/transfers/:providerPid/suspension`.
+/// `POST {dsp}/transfers/:providerPid/suspension`. With a data flow, the
+/// data plane suspends first: until it has, access is still open.
 pub async fn suspend_transfer(
     State(state): State<Arc<AppState>>,
     Extension(participant): Extension<Participant>,
     Path(provider_pid): Path<String>,
     Json(_msg): Json<TransferSuspensionMessage>,
 ) -> impl IntoResponse {
-    transition(&state, participant, &provider_pid, TransferState::Suspended).await
+    let to = TransferState::Suspended;
+    match signaled(
+        &state,
+        &participant,
+        &provider_pid,
+        TransferState::Started,
+        to,
+    )
+    .await
+    {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            if let Err(error) = flow::suspend(&state, &provider_pid).await {
+                return data_plane_error(&provider_pid, &error);
+            }
+        }
+        Err(response) => return *response,
+    }
+    transition(&state, participant, &provider_pid, to).await
 }
 
+/// Stores the change to `to`. One that ends the transfer also ends its data
+/// flow, in the background: the consumer's message stands even while the
+/// data plane is unreachable. Terminating a `TERMINATED` transfer that has
+/// a data flow succeeds, since the provider terminates those on its own and
+/// the consumer may not have heard yet.
 async fn transition(
     state: &Arc<AppState>,
     participant: Participant,
@@ -225,13 +366,22 @@ async fn transition(
                     return Err(None);
                 }
                 let from = t.state;
-                t.transition(to)
-                    .map_err(|_| Some((from, t.consumer_pid.clone())))
+                let repeated = to == TransferState::Terminated && from == to;
+                if !(repeated && t.data_flow.is_some()) {
+                    t.transition(to)
+                        .map_err(|_| Some((from, t.consumer_pid.clone())))?;
+                }
+                Ok(!repeated && flow::must_close(t))
             })
         })
         .await;
     match result {
-        Ok(Some(Ok(()))) => StatusCode::OK.into_response(),
+        Ok(Some(Ok(must_close))) => {
+            if must_close && state.config.signaling.is_some() {
+                tokio::spawn(flow::close(Arc::downgrade(state), provider_pid.to_string()));
+            }
+            StatusCode::OK.into_response()
+        }
         Ok(Some(Err(None))) => forbidden(provider_pid, OTHER_PARTICIPANT),
         Ok(Some(Err(Some((from, consumer_pid))))) => {
             bad_transition(provider_pid, &consumer_pid, from, to).into_response()
