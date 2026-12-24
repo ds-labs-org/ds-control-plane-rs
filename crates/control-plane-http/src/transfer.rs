@@ -243,19 +243,19 @@ async fn signaled(
     provider_pid: &str,
     from: TransferState,
     to: TransferState,
-) -> Result<Option<TransferProcess>, axum::response::Response> {
+) -> Result<Option<TransferProcess>, Box<axum::response::Response>> {
     let pid = provider_pid.to_string();
     match state.with_graph(move |g| g.transfer(&pid)).await {
         Ok(Some(t)) if !participant.may_act_on(t.participant_id.as_deref()) => {
-            Err(forbidden(provider_pid, OTHER_PARTICIPANT))
+            Err(Box::new(forbidden(provider_pid, OTHER_PARTICIPANT)))
         }
         Ok(Some(t)) if t.data_flow.is_none() => Ok(None),
         Ok(Some(t)) if t.state == from => Ok(Some(t)),
-        Ok(Some(t)) => {
-            Err(bad_transition(provider_pid, &t.consumer_pid, t.state, to).into_response())
-        }
-        Ok(None) => Err(not_found(provider_pid).into_response()),
-        Err(e) => Err(store_error(Some(provider_pid), None, e)),
+        Ok(Some(t)) => Err(Box::new(
+            bad_transition(provider_pid, &t.consumer_pid, t.state, to).into_response(),
+        )),
+        Ok(None) => Err(Box::new(not_found(provider_pid).into_response())),
+        Err(e) => Err(Box::new(store_error(Some(provider_pid), None, e))),
     }
 }
 
@@ -273,7 +273,7 @@ pub async fn start_transfer(
     let transfer = match signaled(&state, &participant, &provider_pid, from, to).await {
         Ok(None) => return transition(&state, participant, &provider_pid, to).await,
         Ok(Some(transfer)) => transfer,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let address = match flow::resume_flow(&state, &provider_pid, msg.data_address).await {
         Ok(address) => address,
@@ -341,7 +341,7 @@ pub async fn suspend_transfer(
                 return data_plane_error(&provider_pid, &error);
             }
         }
-        Err(response) => return response,
+        Err(response) => return *response,
     }
     transition(&state, participant, &provider_pid, to).await
 }
