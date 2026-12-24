@@ -1279,13 +1279,9 @@ async fn an_agreement_for_another_participant_is_refused() {
     assert_eq!(body["state"], "TERMINATED");
 }
 
-/// Two participants, each a control plane with its own hub, and each side
-/// checking the other's token.
-#[tokio::test]
-async fn two_control_planes_negotiate_with_their_credentials() {
-    let issuer = Issuer::start().await;
-    let provider = ControlPlane::start(&[&issuer]).await;
-    let consumer = start_as_consumer(&issuer).await;
+/// Reads the catalog of `provider` and negotiates its offer to FINALIZED,
+/// once `join` has made the consumer a member.
+async fn negotiate(provider: &ControlPlane, consumer: &ControlPlane, join: impl AsyncFnOnce()) {
     let ask = async |method: reqwest::Method, path: &str, body: Value| {
         let url = format!("{}{path}", consumer.management);
         let request = consumer.http.request(method, url);
@@ -1300,12 +1296,10 @@ async fn two_control_planes_negotiate_with_their_credentials() {
         "providerId": provider.did,
         "providerAddress": format!("{}{DSP}", provider.base),
     });
-    // Not a member yet.
     let (status, body) = ask(reqwest::Method::POST, "/catalog", request.clone()).await;
-    assert_eq!(status, 502, "{body}");
+    assert_eq!(status, 502, "not a member yet: {body}");
 
-    let vc = issuer.issue(&consumer.did, MEMBERSHIP);
-    consumer.hub.credentials.lock().unwrap().push(vc);
+    join().await;
     let (status, catalog) = ask(reqwest::Method::POST, "/catalog", request.clone()).await;
     assert_eq!(status, 200, "{catalog}");
     assert_eq!(catalog["participantId"], provider.did);
@@ -1325,6 +1319,126 @@ async fn two_control_planes_negotiate_with_their_credentials() {
     assert_eq!(last["state"], "FINALIZED", "{last}");
     assert_eq!(last["agreement"]["assigner"], provider.did);
     assert_eq!(last["agreement"]["assignee"], consumer.did);
+}
+
+/// Two participants, each a control plane with its own hub.
+#[tokio::test]
+async fn two_control_planes_negotiate_with_their_credentials() {
+    let issuer = Issuer::start().await;
+    let provider = ControlPlane::start(&[&issuer]).await;
+    let consumer = start_as_consumer(&issuer).await;
+    negotiate(&provider, &consumer, async || {
+        let vc = issuer.issue(&consumer.did, MEMBERSHIP);
+        consumer.hub.credentials.lock().unwrap().push(vc);
+    })
+    .await;
+}
+
+/// A running `identity-hub` of ds-identity-hub-rs.
+struct RealHub {
+    process: std::process::Child,
+    base: String,
+    did: String,
+}
+
+impl Drop for RealHub {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl RealHub {
+    async fn start(issuer: &Issuer) -> Self {
+        let program = std::env::var("IDENTITY_HUB")
+            .expect("IDENTITY_HUB must be the path of ds-identity-hub-rs' identity-hub");
+        // The port is part of the DID, so it has to be known beforehand.
+        let (listener, addr) = listen().await;
+        drop(listener);
+        let process = std::process::Command::new(program)
+            .args(["credential-service", "--sts-client-id", "cp"])
+            .args(["--bind", &addr.to_string()])
+            .args(["--did-host", &addr.to_string()])
+            .args(["--trusted-issuer-did", issuer.did()])
+            .env("IDENTITY_HUB_STS_CLIENT_SECRET", STS_SECRET)
+            .spawn()
+            .unwrap();
+        let hub = Self {
+            process,
+            base: format!("http://{addr}"),
+            did: did_at(addr, "credential-service"),
+        };
+        for _ in 0..200 {
+            let url = format!("{}/credential-service/did.json", hub.base);
+            if let Ok(answer) = reqwest::get(url).await {
+                assert_eq!(answer.json::<Value>().await.unwrap()["id"], hub.did);
+                return hub;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the hub did not start");
+    }
+
+    /// `issuer` delivers a credential, as an issuer service does.
+    async fn receive(&self, issuer: &Issuer) {
+        let now = now_secs();
+        let token = sign_jws(
+            &json!({
+                "iss": issuer.did(), "sub": issuer.did(), "aud": self.did,
+                "iat": now, "exp": now + 300,
+                "jti": uuid::Uuid::new_v4().to_string(),
+            }),
+            &issuer.key.signing_key(),
+            &issuer.key.own_key_id,
+        );
+        let vc = issuer.issue(&self.did, MEMBERSHIP);
+        let answer = reqwest::Client::new()
+            .post(format!("{}/credentials", self.base))
+            .bearer_auth(token)
+            .json(&json!({
+                "@context": ["https://w3id.org/dspace-dcp/v1.0/dcp.jsonld"],
+                "type": "CredentialMessage",
+                "issuerPid": "issuer-pid", "holderPid": "holder-pid", "status": "ISSUED",
+                "credentials": [{"credentialType": MEMBERSHIP, "payload": vc, "format": "jwt"}],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+    }
+
+    /// A control plane of this hub's participant.
+    async fn control_plane(&self, issuer: &Issuer) -> ControlPlane {
+        let mut cp = ControlPlane::start_with(&[issuer], |config| {
+            let dcp = config.dcp.as_mut().unwrap();
+            dcp.did = self.did.clone();
+            dcp.sts.token_url = format!("{}/sts/token", self.base);
+            dcp.sts.client_id = "cp".to_string();
+            config.management = Some(ManagementConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                token: MANAGEMENT_TOKEN.to_string(),
+            });
+        })
+        .await;
+        cp.did = self.did.clone();
+        cp
+    }
+}
+
+/// The same with two real hubs:
+///
+/// ```sh
+/// IDENTITY_HUB=<ds-identity-hub-rs>/target/debug/identity-hub \
+///   cargo test -p control-plane-http --test dcp_auth -- --ignored
+/// ```
+#[tokio::test]
+#[ignore = "needs ds-identity-hub-rs; see this test's doc"]
+async fn two_control_planes_negotiate_with_real_hubs() {
+    let issuer = Issuer::start().await;
+    let (ours, theirs) = (RealHub::start(&issuer).await, RealHub::start(&issuer).await);
+    let consumer = ours.control_plane(&issuer).await;
+    let provider = theirs.control_plane(&issuer).await;
+    negotiate(&provider, &consumer, async || ours.receive(&issuer).await).await;
 }
 
 /// The caller did nothing wrong: a 401 would end its process.
