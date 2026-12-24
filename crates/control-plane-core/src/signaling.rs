@@ -22,6 +22,36 @@ pub enum DataFlowState {
     Terminated,
 }
 
+/// Asks the consumer's data plane to get ready for a data flow, before the
+/// provider is asked for the transfer. For a push transfer, its reply says
+/// where the data must go.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataFlowPrepareMessage {
+    pub message_id: String,
+    /// This connector's participant id.
+    pub participant_id: String,
+    /// The provider's participant id.
+    pub counter_party_id: String,
+    pub dataspace_context: String,
+    /// The transfer process's own id on this side, its `consumerPid`.
+    pub data_flow_id: String,
+    pub agreement_id: String,
+    pub dataset_id: String,
+    pub profile: String,
+    pub claims: Map<String, Value>,
+}
+
+/// Tells the consumer's data plane that the provider has started, and, for
+/// a pull transfer, where to fetch the data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataFlowStartedNotificationMessage {
+    pub message_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_address: Option<DataAddress>,
+}
+
 /// Asks the provider's data plane to start a data flow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

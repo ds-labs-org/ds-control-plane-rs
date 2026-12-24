@@ -11,6 +11,9 @@
 //! A negotiation's `Agreement` is stored on it (`dspace:agreement`); an
 //! agreement counts as granted, for a transfer, once that negotiation is
 //! `FINALIZED` ([`ControlPlaneGraph::agreement`]).
+//!
+//! These are the records of the Provider role. Those of the Consumer role
+//! are in [`crate::consumer`], under types of their own.
 
 use chrono::{DateTime, Utc};
 use control_plane_core::common::Agreement;
@@ -51,7 +54,7 @@ pub(crate) fn runtime_graph() -> NamedNode {
 
 /// `NegotiationState::Requested` -> `dspace:REQUESTED`, via the state's own
 /// serde name so the two can never drift apart.
-fn state_iri<S: Serialize>(state: S) -> NamedNode {
+pub(crate) fn state_iri<S: Serialize>(state: S) -> NamedNode {
     let name = serde_json::to_value(state)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -59,7 +62,7 @@ fn state_iri<S: Serialize>(state: S) -> NamedNode {
     iri(dspace(&name))
 }
 
-fn read_state<S: DeserializeOwned>(
+pub(crate) fn read_state<S: DeserializeOwned>(
     r: &Reader<'_>,
     node: NamedOrBlankNodeRef<'_>,
 ) -> Result<S, GraphError> {
@@ -151,7 +154,7 @@ fn read_negotiation(
     })
 }
 
-fn progress_name(progress: FlowProgress) -> &'static str {
+pub(crate) fn progress_name(progress: FlowProgress) -> &'static str {
     match progress {
         FlowProgress::Starting => "STARTING",
         FlowProgress::Accepted => "ACCEPTED",
@@ -162,7 +165,7 @@ fn progress_name(progress: FlowProgress) -> &'static str {
 
 /// Whether the transfer `node` has a data flow that is not `CLOSED`. An
 /// unreadable one counts as open: losing it would leave access running.
-fn has_open_flow(r: &Reader<'_>, node: NamedOrBlankNodeRef<'_>) -> bool {
+pub(crate) fn has_open_flow(r: &Reader<'_>, node: NamedOrBlankNodeRef<'_>) -> bool {
     !matches!(
         r.opt_str(node, &dscp("flowProgress"))
             .as_ref()
@@ -178,7 +181,7 @@ pub(crate) fn has_open_flow_on(r: &Reader<'_>, id: &str) -> Result<bool, GraphEr
         .any(|n| has_open_flow(r, n.as_ref())))
 }
 
-fn read_flow(
+pub(crate) fn read_flow(
     r: &Reader<'_>,
     node: NamedOrBlankNodeRef<'_>,
 ) -> Result<Option<DataFlow>, GraphError> {
@@ -251,9 +254,10 @@ fn read_transfer(r: &Reader<'_>, node: &NamedNode) -> Result<Record<TransferProc
 }
 
 impl ControlPlaneGraph {
-    fn find(&self, provider_pid: &str, class: &str) -> Result<Option<NamedNode>, GraphError> {
+    /// The runtime record `pid` of type `class`.
+    pub(crate) fn find(&self, pid: &str, class: &str) -> Result<Option<NamedNode>, GraphError> {
         let graph = runtime_graph();
-        let Some(node) = lookup_iri(provider_pid) else {
+        let Some(node) = lookup_iri(pid) else {
             return Ok(None);
         };
         if self.reader(&graph).has_type(node.as_ref().into(), class)? {

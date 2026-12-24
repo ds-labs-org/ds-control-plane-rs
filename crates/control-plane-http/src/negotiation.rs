@@ -1,8 +1,7 @@
 //! Contract Negotiation protocol HTTP surface, Provider role only, per the
 //! [Contract Negotiation HTTPS Binding](https://eclipse-dataspace-protocol-base.github.io/DataspaceProtocol/HEAD/#negotiation-http)'s
-//! "Provider Path Bindings" table. Consumer-role endpoints
-//! (`/:callback/negotiations/...`) are out of scope for this pass — see
-//! `../../../ARCHITECTURE.md`.
+//! "Provider Path Bindings" table. The Consumer role is in
+//! [`crate::consumer`].
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -40,7 +39,7 @@ pub const MAX_OPERAND_BYTES: usize = 4096;
 /// Why `offer` is too large to store, or has neither a permission nor a
 /// prohibition (which the DSP Offer and Agreement schemas require), or
 /// `None` if it is acceptable.
-fn invalid_offer(offer: &Offer) -> Option<String> {
+pub(crate) fn invalid_offer(offer: &Offer) -> Option<String> {
     if offer.permission.is_empty() && offer.prohibition.is_empty() {
         return Some("an offer must carry a permission or a prohibition".to_string());
     }
@@ -95,7 +94,7 @@ fn present(object: &serde_json::Value, keys: &[&'static str]) -> Option<&'static
 /// The first term of the raw `offer` this bootstrap cannot represent, if
 /// any. An empty list or `null` loses nothing and is let through (the TCK
 /// sends `constraints: []`).
-fn unrepresentable(offer: &serde_json::Value) -> Option<String> {
+pub(crate) fn unrepresentable(offer: &serde_json::Value) -> Option<String> {
     let refuse = |key: &str| Some(format!("an offer's `{key}` is not supported"));
     if let Some(key) = present(offer, UNREPRESENTABLE_OFFER_KEYS) {
         return refuse(key);

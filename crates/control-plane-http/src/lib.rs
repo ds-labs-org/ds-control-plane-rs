@@ -11,7 +11,9 @@ pub mod auth;
 pub mod callback;
 pub mod catalog;
 pub mod config;
+pub mod consumer;
 pub mod flow;
+pub mod management;
 pub mod metadata;
 pub mod negotiation;
 pub mod signaling;
@@ -25,6 +27,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Json, middleware};
 
+use control_plane_core::consumer::{ConsumerNegotiation, ConsumerTransfer};
 use control_plane_graph::ControlPlaneGraph;
 
 use crate::config::Config;
@@ -42,6 +45,8 @@ pub struct App {
     pub router: Router,
     /// The Data Plane Signaling API and its own listener, when it is on.
     pub signaling: Option<(tokio::net::TcpListener, Router)>,
+    /// The management API and its own listener, when it is on.
+    pub management: Option<(tokio::net::TcpListener, Router)>,
     /// The store the router serves. A persistent store holds RocksDB's
     /// exclusive lock, so no other process can open it while the server
     /// runs: in-process code (a Contreforts `ControlPlaneConnector` in
@@ -85,6 +90,7 @@ pub async fn build_with_listener(
     // picked up; only negotiations with such work spawn a task.
     negotiation::resume(&state).await;
     flow::resume(&state).await;
+    consumer::resume_all(&state).await;
 
     let signaling = match &config.signaling {
         Some(signaling) => {
@@ -96,6 +102,15 @@ pub async fn build_with_listener(
                 );
             }
             Some((listener, signaling::router(state.clone())))
+        }
+        None => None,
+    };
+
+    let management = match &config.management {
+        Some(management) => {
+            let listener = tokio::net::TcpListener::bind(management.bind).await?;
+            tracing::info!(addr = %listener.local_addr()?, path = management::BASE_PATH, "management API on");
+            Some((listener, management::router(state.clone())))
         }
         None => None,
     };
@@ -163,6 +178,39 @@ pub async fn build_with_listener(
             state.clone(),
             auth::authenticate,
         ));
+    let callback = format!("{dsp}{}", consumer::CALLBACK_PATH);
+    let negotiations = format!("{callback}/negotiations/{{consumer_pid}}");
+    let transfers = format!("{callback}/transfers/{{consumer_pid}}");
+    let callback_routes = Router::new()
+        .route(&negotiations, get(consumer::get::<ConsumerNegotiation>))
+        .route(&format!("{negotiations}/offers"), post(consumer::on_offer))
+        .route(
+            &format!("{negotiations}/agreement"),
+            post(consumer::on_agreement),
+        )
+        .route(&format!("{negotiations}/events"), post(consumer::on_event))
+        .route(
+            &format!("{negotiations}/termination"),
+            post(consumer::on_termination::<ConsumerNegotiation>),
+        )
+        .route(&transfers, get(consumer::get::<ConsumerTransfer>))
+        .route(&format!("{transfers}/start"), post(consumer::on_start))
+        .route(
+            &format!("{transfers}/suspension"),
+            post(consumer::on_suspension),
+        )
+        .route(
+            &format!("{transfers}/completion"),
+            post(consumer::on_completion),
+        )
+        .route(
+            &format!("{transfers}/termination"),
+            post(consumer::on_termination::<ConsumerTransfer>),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::authenticate_provider,
+        ));
     let mut public_routes = Router::new().route(
         "/.well-known/dspace-version",
         get(metadata::well_known_version),
@@ -188,6 +236,7 @@ pub async fn build_with_listener(
     }
     let router = public_routes
         .merge(dsp_routes)
+        .merge(callback_routes)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state);
 
@@ -195,23 +244,25 @@ pub async fn build_with_listener(
         listener,
         router,
         signaling,
+        management,
         graph,
     })
 }
 
-/// Runs the router (and the signaling API's, when it is on) against its
-/// already-bound listener until one exits (an error) or the process
+/// Runs the router (and the signaling and management APIs, when they are
+/// on) against its already-bound listener until one exits (an error) or the process
 /// receives ctrl-c.
 pub async fn serve(app: App) -> anyhow::Result<()> {
-    let signaling = async {
-        match app.signaling {
+    async fn optional(api: Option<(tokio::net::TcpListener, Router)>) -> std::io::Result<()> {
+        match api {
             Some((listener, router)) => axum::serve(listener, router).await,
             None => std::future::pending().await,
         }
-    };
+    }
     tokio::select! {
         result = axum::serve(app.listener, app.router) => result?,
-        result = signaling => result?,
+        result = optional(app.signaling) => result?,
+        result = optional(app.management) => result?,
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
     }
     Ok(())

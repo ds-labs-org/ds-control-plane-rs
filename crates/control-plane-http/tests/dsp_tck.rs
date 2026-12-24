@@ -5,18 +5,15 @@
 //!
 //! ## Scope: what this actually proves, and what it doesn't
 //!
-//! This control plane is a bootstrap, Provider role only, with an
-//! always-allow stub policy: its provider agrees to every request and
-//! finalizes once verified, but never counter-offers and never starts a
-//! transfer on its own (see `../../../ARCHITECTURE.md`, "Scope"). The DSP
-//! TCK's own config-driven filtering
-//! (`dsp.tck.properties`'s `dataspacetck.test.package`) selects whole
-//! verification packages, not individual test classes — `CN`/`CN_C` share
-//! one package, as do `TP`/`TP_C`, so the Consumer-role tests cannot be
-//! excluded by that filter alone.
+//! In the Consumer role every test passes. The TCK starts those with a
+//! request to a URL of the tested connector, which is not part of the
+//! protocol; [`consumer_adapter`] stands behind it and plays this
+//! participant's own systems, through the real management API.
 //!
-//! So rather than either faking a green run by asserting nothing
-//! meaningful, or skipping the exercise entirely, this test asserts the
+//! In the Provider role this control plane has an always-allow stub policy:
+//! it agrees to every request and finalizes once verified, but never
+//! counter-offers and never starts a transfer without a data plane (see
+//! `../../../ARCHITECTURE.md`, "Scope"). So this test asserts the
 //! *exact* set of TCK test ids already known to fail for documented,
 //! out-of-scope or not-yet-implemented reasons ([`EXPECTED_FAILURES`]):
 //!
@@ -32,7 +29,7 @@
 //! ## Running this
 //!
 //! Requires Docker (pulls and runs
-//! `eclipsedataspacetck/dsp-tck-runtime:latest`). Not run by plain
+//! `eclipsedataspacetck/dsp-tck-runtime:1.0.3`). Not run by plain
 //! `cargo test` or the "quality" CI job — `#[ignore]`d so neither needs
 //! Docker:
 //!
@@ -41,7 +38,7 @@
 //! ```
 //!
 //! Verified genuinely green against a real, locally running
-//! `dsp-tck-runtime:latest` container (not written blind) — see
+//! `dsp-tck-runtime:1.0.3` container (not written blind) — see
 //! `../../../ARCHITECTURE.md`, "TCK conformance snapshot" for the exact run
 //! this was checked against.
 
@@ -50,12 +47,18 @@ use std::path::{self, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use axum::extract::State;
+use axum::routing::post;
+use axum::{Json, Router};
 use control_plane_core::common::Agreement;
+use control_plane_core::consumer::ConsumerNegotiation;
 use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
-use control_plane_http::config::Config;
+use control_plane_graph::ControlPlaneGraph;
+use control_plane_http::config::{Config, ManagementConfig};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use regex::Regex;
+use serde_json::{Value, json};
 use testcontainers::core::logs::LogFrame;
 use testcontainers::core::logs::consumer::LogConsumer;
 use testcontainers::core::{ContainerPort, Host, IntoContainerPort, Mount, WaitFor};
@@ -70,11 +73,15 @@ use testcontainers::{GenericImage, ImageExt};
 /// with a `cargo run` left running on the same machine.
 const SERVER_PORT: u16 = 28080;
 
+/// Where [`consumer_adapter`] listens; also in `dsp.tck.properties`.
+const ADAPTER_PORT: u16 = 28082;
+
+const MANAGEMENT_TOKEN: &str = "tck";
+
 /// The exact TCK test ids (`ClassTagPrefix:NN-NN`, as printed by the TCK
-/// runtime's own reporting) expected to fail against this bootstrap, and
+/// runtime's own reporting) expected to fail against this control plane, and
 /// why. See this file's module doc comment for what asserting an exact set
-/// (rather than "no failures") buys, and `dsp.tck.properties` for why the
-/// TCK's own filters can't exclude the Consumer-role tests outright.
+/// (rather than "no failures") buys.
 const EXPECTED_FAILURES: &[&str] = &[
     // Contract negotiation, provider role (`CN`): this provider agrees to
     // every request and finalizes once the consumer verifies (see
@@ -87,66 +94,14 @@ const EXPECTED_FAILURES: &[&str] = &[
     // expects. These remaining ones need the provider to send a
     // counter-offer first or to terminate on its own by policy, which a
     // provider that always agrees never does.
-    "CN:01-01",
-    "CN:01-02",
-    "CN:01-03",
-    "CN:02-04",
-    "CN:02-05",
-    "CN:02-06",
-    "CN:02-07",
-    "CN:03-02",
-    "CN:03-03",
-    "CN:03-04",
-    // Contract negotiation, consumer role (`CN_C`): needs a whole
-    // consumer-role HTTP surface this bootstrap does not implement.
-    "CN_C:01-01",
-    "CN_C:01-02",
-    "CN_C:01-03",
-    "CN_C:01-04",
-    "CN_C:02-01",
-    "CN_C:02-02",
-    "CN_C:02-03",
-    "CN_C:02-04",
-    "CN_C:02-05",
-    "CN_C:02-06",
-    "CN_C:03-01",
-    "CN_C:03-02",
-    "CN_C:03-03",
-    "CN_C:03-04",
-    "CN_C:03-05",
-    "CN_C:03-06",
-    // Transfer process, provider role (`TP`) and consumer role (`TP_C`):
-    // same root cause — these scenarios require the provider to
-    // spontaneously push a `TransferStartMessage` (`TP:01-*`, `TP:02-*`,
-    // `TP:03-03..06`) or require a consumer-role HTTP surface (`TP_C:*`)
-    // this bootstrap does not implement (see ../../../ARCHITECTURE.md).
-    "TP:01-01",
-    "TP:01-02",
-    "TP:01-03",
-    "TP:01-04",
-    "TP:01-05",
-    "TP:02-01",
-    "TP:02-02",
-    "TP:02-03",
-    "TP:03-03",
-    "TP:03-04",
-    "TP:03-05",
-    "TP:03-06",
-    "TP_C:01-01",
-    "TP_C:01-02",
-    "TP_C:01-03",
-    "TP_C:01-04",
-    "TP_C:01-05",
-    "TP_C:02-01",
-    "TP_C:02-02",
-    "TP_C:02-03",
-    "TP_C:02-05",
-    "TP_C:03-01",
-    "TP_C:03-02",
-    "TP_C:03-03",
-    "TP_C:03-04",
-    "TP_C:03-05",
-    "TP_C:03-06",
+    "CN:01-01", "CN:01-02", "CN:01-03", "CN:02-04", "CN:02-05", "CN:02-06", "CN:02-07", "CN:03-02",
+    "CN:03-03", "CN:03-04",
+    // Transfer process, provider role (`TP`): these scenarios need the
+    // provider to push a `TransferStartMessage` with no data plane to run
+    // the flow (signaling is off here), which it never does (see
+    // ../../../ARCHITECTURE.md).
+    "TP:01-01", "TP:01-02", "TP:01-03", "TP:01-04", "TP:01-05", "TP:02-01", "TP:02-02", "TP:02-03",
+    "TP:03-03", "TP:03-04", "TP:03-05", "TP:03-06",
 ];
 
 /// Must match every `TP_NN_NN_AGREEMENTID` in dsp.tck.properties.
@@ -182,7 +137,7 @@ fn properties_path() -> PathBuf {
 
 #[tokio::test]
 #[ignore = "needs Docker; run explicitly with `cargo test -p control-plane-http --test dsp_tck -- --ignored --nocapture`"]
-async fn dsp_tck_matches_documented_bootstrap_scope() {
+async fn dsp_tck_matches_the_documented_scope() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -198,6 +153,10 @@ async fn dsp_tck_matches_documented_bootstrap_scope() {
         // The TCK cannot mint DCP tokens: it runs with authentication off.
         dcp: None,
         signaling: None,
+        management: Some(ManagementConfig {
+            bind: ([127, 0, 0, 1], 0).into(),
+            token: MANAGEMENT_TOKEN.to_string(),
+        }),
     };
 
     let app = control_plane_http::build(config)
@@ -209,6 +168,16 @@ async fn dsp_tck_matches_documented_bootstrap_scope() {
     app.graph
         .put_negotiation(&tck_agreement_negotiation())
         .expect("failed to store the TCK agreement");
+    let management = app.management.as_ref().unwrap().0.local_addr().unwrap();
+    let adapter = Adapter {
+        management: format!("http://{management}/management/v1"),
+        graph: app.graph.clone(),
+        http: reqwest::Client::new(),
+    };
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", ADAPTER_PORT))
+        .await
+        .unwrap();
+    tokio::spawn(async move { axum::serve(listener, consumer_adapter(adapter)).await });
     tokio::spawn(async move {
         let _ = control_plane_http::serve(app).await;
     });
@@ -219,7 +188,7 @@ async fn dsp_tck_matches_documented_bootstrap_scope() {
     let properties_path = path::absolute(&properties_path)
         .expect("dsp.tck.properties path resolves to an absolute path");
 
-    let _tck = GenericImage::new("eclipsedataspacetck/dsp-tck-runtime", "latest")
+    let _tck = GenericImage::new("eclipsedataspacetck/dsp-tck-runtime", "1.0.3")
         .with_exposed_port(8083.tcp())
         .with_wait_for(WaitFor::message_on_stdout("Test run complete"))
         .with_mapped_port(8083, ContainerPort::Tcp(8083))
@@ -253,12 +222,133 @@ async fn dsp_tck_matches_documented_bootstrap_scope() {
     assert_eq!(
         actual, expected,
         "TCK failure set no longer matches EXPECTED_FAILURES. Either a real \
-         regression, or this bootstrap now covers more than EXPECTED_FAILURES \
+         regression, or this control plane now covers more than EXPECTED_FAILURES \
          documents (some entries no longer fail). Update EXPECTED_FAILURES and \
          ../../../ARCHITECTURE.md together with whichever is true — never just \
          to make this test pass again. Actual failures reported by the TCK this \
          run: {actual:?}"
     );
+}
+
+/// Plays the systems of this participant that use the connector as a
+/// consumer: takes the TCK's triggers and drives the management API.
+#[derive(Clone)]
+struct Adapter {
+    management: String,
+    graph: Arc<ControlPlaneGraph>,
+    http: reqwest::Client,
+}
+
+fn consumer_adapter(adapter: Adapter) -> Router {
+    Router::new()
+        .route("/negotiate", post(negotiate))
+        .route("/transfer", post(transfer))
+        .with_state(adapter)
+}
+
+/// Long enough for the TCK to be waiting for the message that follows.
+const PAUSE: Duration = Duration::from_millis(700);
+
+impl Adapter {
+    async fn ask(&self, path: &str, body: Value) -> Value {
+        let url = format!("{}{path}", self.management);
+        let request = self.http.post(url).bearer_auth(MANAGEMENT_TOKEN);
+        let response = request.json(&body).send().await.unwrap();
+        let status = response.status();
+        let answer: Value = response.json().await.unwrap();
+        assert!(status.is_success(), "{path}: {status} {answer}");
+        answer
+    }
+
+    /// Waits until the process at `path` is in `state` and the provider has
+    /// answered.
+    async fn wait(&self, path: &str, state: &str) {
+        for _ in 0..400 {
+            let url = format!("{}{path}", self.management);
+            let request = self.http.get(url).bearer_auth(MANAGEMENT_TOKEN);
+            let now: Value = request.send().await.unwrap().json().await.unwrap();
+            if now["state"] == state && now["providerPid"].is_string() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{path} never became {state}");
+    }
+
+    /// Each step: the state to wait for, then the command to give.
+    fn follow(self, path: String, steps: &'static [(&'static str, &'static str)], offer: Value) {
+        tokio::spawn(async move {
+            for (state, command) in steps {
+                self.wait(&path, state).await;
+                if matches!(*state, "REQUESTED" | "SUSPENDED") {
+                    tokio::time::sleep(PAUSE).await;
+                }
+                self.ask(&format!("{path}/{command}"), json!({"offer": offer}))
+                    .await;
+            }
+        });
+    }
+}
+
+/// The dataset ids (dsp.tck.properties) name the test, and so what this
+/// consumer decides in it.
+async fn negotiate(State(adapter): State<Adapter>, Json(trigger): Json<Value>) {
+    let dataset = trigger["datasetId"].as_str().unwrap();
+    let steps: &[_] = match dataset {
+        "CN_C:01-01" | "CN_C:02-05" | "CN_C:03-04" | "CN_C:03-05" | "CN_C:03-06" => {
+            &[("OFFERED", "accept")]
+        }
+        "CN_C:01-02" => &[("OFFERED", "request")],
+        "CN_C:01-03" => &[("OFFERED", "terminate")],
+        "CN_C:02-02" => &[("REQUESTED", "terminate")],
+        "CN_C:02-03" => &[("AGREED", "terminate")],
+        _ => &[],
+    };
+    let offer = json!({
+        "@id": trigger["offerId"],
+        "@type": "Offer",
+        "target": dataset,
+        "permission": [{"action": "use"}],
+    });
+    let request = json!({
+        "providerId": trigger["providerId"],
+        "providerAddress": trigger["connectorAddress"],
+        "offer": offer,
+        "autoVerify": !matches!(dataset, "CN_C:02-03" | "CN_C:03-06"),
+    });
+    let started = adapter.ask("/negotiations", request).await;
+    let path = format!("/negotiations/{}", started["id"].as_str().unwrap());
+    adapter.follow(path, steps, offer);
+}
+
+/// As [`negotiate`], by agreement id. The TCK has not negotiated the
+/// agreement, so it is stored first.
+async fn transfer(State(adapter): State<Adapter>, Json(trigger): Json<Value>) {
+    let text = |key: &str| trigger[key].as_str().unwrap().to_string();
+    let id = text("agreementId");
+    let offer = json!({"@id": "urn:uuid:tck-offer", "target": "urn:uuid:tck-dataset"});
+    let mut n = ConsumerNegotiation::new(
+        format!("urn:uuid:{}", uuid::Uuid::new_v4()),
+        text("providerId"),
+        text("connectorAddress"),
+        serde_json::from_value(offer).unwrap(),
+    );
+    n.provider_pid = Some("urn:uuid:tck-negotiation".to_string());
+    n.state = NegotiationState::Finalized;
+    n.agreement = tck_agreement_negotiation().agreement;
+    n.agreement.as_mut().unwrap().id = id.clone();
+    adapter.graph.put_consumer_negotiation(&n).unwrap();
+    let steps: &[_] = match id.as_str() {
+        "TP_C:02-01" => &[("STARTED", "terminate")],
+        "TP_C:02-02" => &[("STARTED", "complete")],
+        "TP_C:02-03" => &[("STARTED", "suspend"), ("SUSPENDED", "terminate")],
+        "TP_C:02-05" => &[("REQUESTED", "terminate")],
+        _ => &[],
+    };
+    let request = json!({"agreementId": id, "format": trigger["format"]});
+    let started = adapter.ask("/transfers", request).await;
+    let path = format!("/transfers/{}", started["id"].as_str().unwrap());
+    adapter.follow(path, steps, Value::Null);
 }
 
 /// Polls the server's own port until it accepts a TCP connection, so the

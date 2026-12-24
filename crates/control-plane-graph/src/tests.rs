@@ -1,7 +1,9 @@
 use control_plane_core::catalog::{DataService, Dataset, Distribution};
 use control_plane_core::common::{Agreement, Constraint, Offer, Rule};
+use control_plane_core::consumer::{ConsumerNegotiation, ConsumerTransfer};
 use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
-use control_plane_core::transfer::{TransferProcess, TransferState};
+use control_plane_core::transfer::{DataFlow, FlowProgress, TransferProcess, TransferState};
+use serde_json::json;
 
 use super::*;
 
@@ -943,4 +945,156 @@ fn a_transfer_with_a_running_flow_is_evicted_last() {
     }
     assert!(g.transfer("urn:uuid:running").unwrap().is_some());
     assert!(g.transfer("urn:uuid:t0").unwrap().is_none());
+}
+
+// ---- the consumer role ----
+
+fn wanted() -> Offer {
+    serde_json::from_value(json!({
+        "@id": "urn:uuid:o1", "target": "urn:uuid:d1",
+        "permission": [{"action": "use", "constraint": [
+            {"leftOperand": "purpose", "operator": "eq", "rightOperand": ["a", 1]}
+        ]}]
+    }))
+    .unwrap()
+}
+
+fn obtained(pid: &str, provider: &str) -> ConsumerNegotiation {
+    let mut n = ConsumerNegotiation::new(pid, provider, "http://p.example/dsp", wanted());
+    n.provider_pid = Some("urn:uuid:p1".to_string());
+    n.state = NegotiationState::Finalized;
+    n.agreement = Some(
+        serde_json::from_value(json!({
+            "@id": "urn:uuid:a1", "target": "urn:uuid:d1",
+            "timestamp": "2026-12-24T00:00:00Z", "assigner": provider, "assignee": "us",
+            "permission": [{"action": "use"}]
+        }))
+        .unwrap(),
+    );
+    n
+}
+
+#[test]
+fn consumer_records_round_trip() {
+    let graph = ControlPlaneGraph::open_in_memory().unwrap();
+    let mut n = obtained("urn:uuid:c1", "p");
+    n.counter_offer = Some(wanted());
+    n.auto_verify = false;
+    n.offer_message = Some("urn:uuid:m1".to_string());
+    n.error = Some("why".to_string());
+    graph.put_consumer_negotiation(&n).unwrap();
+    assert_eq!(
+        graph.consumer_negotiation("urn:uuid:c1").unwrap(),
+        Some(n.clone())
+    );
+    assert_eq!(graph.consumer_negotiations().unwrap(), [n]);
+
+    let mut t = ConsumerTransfer::new("urn:uuid:c2", "p", "http://p.example/dsp", "a", "f");
+    graph.put_consumer_transfer(&t).unwrap();
+    graph
+        .update_consumer_transfer("urn:uuid:c2", |t| {
+            t.provider_pid = Some("urn:uuid:p2".to_string());
+            t.push = true;
+            t.data_flow = Some(DataFlow {
+                data_plane_id: "dp".to_string(),
+                progress: FlowProgress::Starting,
+            });
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    t.provider_pid = Some("urn:uuid:p2".to_string());
+    t.push = true;
+    t.data_flow = Some(DataFlow {
+        data_plane_id: "dp".to_string(),
+        progress: FlowProgress::Starting,
+    });
+    assert_eq!(
+        graph.consumer_transfer("urn:uuid:c2").unwrap(),
+        Some(t.clone())
+    );
+    assert_eq!(graph.consumer_transfers().unwrap(), [t]);
+}
+
+/// The two roles never see each other's records: an agreement obtained
+/// from another participant must not grant a transfer from this one.
+#[test]
+fn the_roles_are_kept_apart() {
+    let graph = ControlPlaneGraph::open_in_memory().unwrap();
+    graph
+        .put_consumer_negotiation(&obtained("urn:uuid:c1", "p"))
+        .unwrap();
+    assert!(graph.agreement("urn:uuid:a1").unwrap().is_none());
+    assert!(graph.negotiation("urn:uuid:c1").unwrap().is_none());
+    assert!(graph.negotiations().unwrap().is_empty());
+    assert_eq!(
+        graph.obtained_agreement("urn:uuid:a1", None).unwrap().len(),
+        1
+    );
+
+    let mut granted = ContractNegotiation::new("urn:uuid:n9", "urn:uuid:c9");
+    granted.state = NegotiationState::Finalized;
+    granted.agreement = obtained("urn:uuid:x", "p").agreement;
+    granted.agreement.as_mut().unwrap().id = "urn:uuid:a9".to_string();
+    graph.put_negotiation(&granted).unwrap();
+    assert!(
+        graph
+            .obtained_agreement("urn:uuid:a9", None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(graph.consumer_negotiation("urn:uuid:n9").unwrap().is_none());
+}
+
+#[test]
+fn an_obtained_agreement_is_finalized_and_may_be_told_by_its_provider() {
+    let graph = ControlPlaneGraph::open_in_memory().unwrap();
+    let mut open = obtained("urn:uuid:c0", "p0");
+    open.state = NegotiationState::Verified;
+    graph.put_consumer_negotiation(&open).unwrap();
+    assert!(
+        graph
+            .obtained_agreement("urn:uuid:a1", None)
+            .unwrap()
+            .is_empty()
+    );
+    for (pid, provider) in [("urn:uuid:c1", "p1"), ("urn:uuid:c2", "p2")] {
+        graph
+            .put_consumer_negotiation(&obtained(pid, provider))
+            .unwrap();
+    }
+    assert_eq!(
+        graph.obtained_agreement("urn:uuid:a1", None).unwrap().len(),
+        2
+    );
+    let one = graph.obtained_agreement("urn:uuid:a1", Some("p2")).unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].consumer_pid, "urn:uuid:c2");
+}
+
+/// Unregistering its data plane would leave a consumer's flow behind too.
+#[test]
+fn a_data_plane_running_a_consumer_flow_is_in_use() {
+    let graph = ControlPlaneGraph::open_in_memory().unwrap();
+    let plane = crate::DataPlane {
+        id: "dp".to_string(),
+        endpoint: "http://dp.example".to_string(),
+        profiles: vec!["f".to_string()],
+    };
+    graph.put_data_plane(&plane).unwrap();
+    let mut t = ConsumerTransfer::new("urn:uuid:c2", "p", "http://p.example/dsp", "a", "f");
+    t.data_flow = Some(DataFlow {
+        data_plane_id: "dp".to_string(),
+        progress: FlowProgress::Open,
+    });
+    graph.put_consumer_transfer(&t).unwrap();
+    assert_eq!(
+        graph.delete_data_plane("dp").unwrap(),
+        crate::Deletion::InUse
+    );
+    t.set_progress(FlowProgress::Closed);
+    graph.put_consumer_transfer(&t).unwrap();
+    assert_eq!(
+        graph.delete_data_plane("dp").unwrap(),
+        crate::Deletion::Deleted
+    );
 }

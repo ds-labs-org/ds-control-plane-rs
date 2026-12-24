@@ -120,6 +120,10 @@ verifier: see "DCP authentication" below.
   sent; with DCP on that requester is authenticated, and each callback
   carries a token the Consumer can verify (see "DCP authentication").
 
+- **Consumer role** (2026-12-24, `consumer.rs`, `management.rs`):
+  negotiations and transfers this connector asks other participants for,
+  and all the Consumer callback bindings. See "The consumer role".
+
 ### Stubbed
 
 - **Policy**: always-allow. The Provider agrees to every offer as sent,
@@ -142,8 +146,8 @@ verifier: see "DCP authentication" below.
   participant can use it (see "DCP authentication").
 - **Catalog seeding**: a fresh settings graph is seeded with exactly one
   dataset id (`urn:uuid:control-plane-rs-seed-dataset`); more can be added
-  only through the Contreforts connector (there is no management HTTP API
-  yet). `crates/control-plane-http/tests/dsp.tck.properties`
+  only through the Contreforts connector (the management API is for the
+  consumer role). `crates/control-plane-http/tests/dsp.tck.properties`
   uses the TCK's own documented `CAT_<NN>_DATASETID` per-test override to
   point `CAT:01-01`/`CAT:01-02` at this fixed id, which is what lets the
   whole `CAT` group pass — see "TCK conformance snapshot". The TCK's
@@ -153,8 +157,6 @@ verifier: see "DCP authentication" below.
 
 ### Out of scope for this pass
 
-- **Consumer role** (`CN_C`, `TP_C` TCK groups): no outbound
-  negotiation/transfer initiation, no consumer callback HTTP surface.
 - **JSON-LD processing**: messages are read/written as plain, hand-built
   JSON matching the shape the real `2025-1` context would compact *to* —
   there is no JSON-LD expansion/compaction library in the loop. The TCK
@@ -270,15 +272,80 @@ it), and VP/VC keys need only be in `verificationMethod`, not under
 `assertionMethod`. Nothing is cached: each DSP request resolves the
 Consumer's DID, queries its Credential Service and resolves each issuer's
 DID. The control plane offers no Credential Service of its own, so its
-callbacks carry no `token` claim for the Consumer to query it with. The
+callbacks and its requests as a consumer carry no `token` claim. **A
+provider that asks for credentials, this one included, therefore refuses
+its requests**: with DCP on, the consumer role is not usable yet. The
 jti cache is in memory and capped, so it forgets on restart.
+
+## The consumer role
+
+**2026-12-24.** Two sides meet in `consumer.rs`:
+
+- **This participant's own systems** use the management API
+  (`management.rs`), on a listener of its own (`MANAGEMENT_BIND`) that
+  always needs the `MANAGEMENT_TOKEN`: who holds it decides what this
+  participant agrees to, and can read tokens for others' data. It is not
+  EDC's management API.
+- **The provider** answers at `{dsp}/callback`, the `callbackAddress` of
+  every request. With DCP on, only the provider a process was started with
+  is heard. It needs a valid token but no credentials: this participant
+  chose it by its DID.
+
+| Management API (`/management/v1`) | |
+|---|---|
+| `POST /catalog` | `{providerId, providerAddress}`: the provider's catalog, as it sends it. |
+| `POST /negotiations` | `{providerId, providerAddress, offer, autoVerify}`; 201 with the `id`, this side's `consumerPid`. The provider is asked in the background. |
+| `GET /negotiations`, `/negotiations/:id` | State, offers, agreement and, in `error`, why it ended or why the last step failed. |
+| `POST /negotiations/:id/{accept,request,verify,terminate}` | Accept the provider's counter-offer, answer it with another (`{offer}`), verify the agreement, give up. |
+| `POST /transfers` | `{agreementId, format}`, under an agreement obtained here. |
+| `GET /transfers`, `/transfers/:id` | |
+| `GET /transfers/:id/data-address` | Where to fetch the data, with its token, while the transfer is `STARTED` and no data plane has it. |
+| `POST /transfers/:id/{suspend,resume,complete,terminate}` | |
+
+A command answers 409 if the state does not allow it and 502 if the
+provider did not take it. The change is stored before the message leaves,
+since a provider may act on it before its HTTP response is back, and undone
+on a 502. Only a termination stands whatever the provider answers. A 503 is
+not a refusal but "not yet": the message is sent again, for up to 8 s.
+A provider may repeat its messages too: one that is already taken is a 200.
+
+**An agreement is verified only if it is what was asked for**: the same
+dataset and the same permissions, prohibitions and obligations as the offer
+requested or accepted last, in any order; with DCP on, granted to this
+connector's DID. Any other ends the negotiation, and so does one with terms
+the model can't hold. A matching one is verified at once, unless the
+negotiation was started with `autoVerify: false`. A counter-offer always
+waits for a decision.
+
+**The two roles are separate in the store.** Consumer records have types of
+their own (`dscp:ConsumerNegotiation`, `dscp:ConsumerTransfer`), so an
+agreement obtained from another participant never grants a transfer from
+this one. The Contreforts connector only shows the provider's.
+
+**Data.** With signaling on, a registered data plane must serve the
+`format`. It is asked to `prepare` before the provider is asked for
+anything, told `started` with the address the provider sends, and then
+follows the transfer. For a push transfer its reply to `prepare` says where
+the data must go. Without signaling the caller fetches the data itself: the
+address is kept in memory only, so after a restart the transfer has to be
+suspended and resumed to get another.
+
+**After a restart**, a request the provider had not answered is given up
+(repeating it could make two), an agreement still to be verified is
+verified, and an acceptance or a verification that may not have left is sent
+again.
+
+Known gaps: with DCP on see "DCP authentication", Known gaps; a provider
+can't start a negotiation with its own offer; a caller finds out by asking,
+nothing notifies it.
 
 ## Data Plane Signaling
 
 **2026-12-24.** With `SIGNALING_BIND` set, the control plane runs the data
 flow of each transfer on a registered data plane, per
 [Data Plane Signaling](https://eclipse-dataplane-signaling.github.io/dataplane-signaling/HEAD/)
-`1.0-RC4`, provider side. `flow.rs` sends the signals and `signaling.rs`
+`1.0-RC4`. This section is about the provider side; for the consumer's see
+"The consumer role". `flow.rs` sends the signals and `signaling.rs`
 serves the endpoints data planes call, on a listener of its own that
 always needs the `SIGNALING_TOKEN`.
 
@@ -315,8 +382,6 @@ Known gaps:
   Protect the data planes' signaling endpoints on the network.
 - **One token for all data planes**: any of them can report on, or read the
   agreement of, another's flows.
-- **The consumer side** (`prepare`, `started`) comes with the consumer
-  role; `.../dataflow/prepared` is a 400.
 - **Policies are not evaluated** when a flow starts or while it runs.
 - An address sent after a resume is not sent again if the process stops
   before the consumer has it; the consumer can suspend and resume again.
@@ -474,43 +539,37 @@ finalized a new one evicts the oldest finalized one rather than itself.
 **Real, not fabricated.** Run via `cargo test -p control-plane-http --test
 dsp_tck -- --ignored --nocapture`, which boots a real, fully-booted
 in-process instance of `control-plane-http` and runs the real, official
-`eclipsedataspacetck/dsp-tck-runtime:latest` container against it —
+`eclipsedataspacetck/dsp-tck-runtime:1.0.3` container against it —
 verified genuinely green by actually executing it (both by hand against a
 manually-run server while developing the expected-failure list below, and
 through the exact `cargo test` invocation that ships in this repo and
 gates CI), not written blind and not asserting a target that was never
 executed.
 
-- **Date:** 2026-09-19
-- **TCK image:** `eclipsedataspacetck/dsp-tck-runtime:latest` (digest
-  `sha256:02fc9fe4f5e7519284e235ac58ccda3a0fed85530c5e53d87bdb0893d5644bab`)
+- **Date:** 2026-12-24
+- **TCK image:** `eclipsedataspacetck/dsp-tck-runtime:1.0.3`, the version
+  EDC 1.0.0 uses.
 - **Scope run:** the TCK's whole `org.eclipse.dataspacetck.dsp.verification`
-  package (`MET`, `CAT`, `CN`, `CN_C`, `TP`, `TP_C` all included) — the
-  TCK's own config-driven filtering selects whole verification packages,
-  and `CN`/`CN_C` share one package (as do `TP`/`TP_C`), so the
-  Consumer-role groups cannot be excluded from the run itself. Instead,
-  `crates/control-plane-http/tests/dsp_tck.rs` asserts the exact,
-  documented set of failures this bootstrap's provider-only,
-  provider-only, always-agree scope implies — see that file's `EXPECTED_FAILURES`
-  for the full, commented list and why each entry fails.
+  package, both roles, with DCP and signaling off.
+  `crates/control-plane-http/tests/dsp_tck.rs` asserts the exact set of
+  failures (`EXPECTED_FAILURES`) and says why each entry fails.
+- **Consumer tests:** the TCK starts them with a request to a URL of the
+  tested connector, which is not part of the protocol. An adapter in the
+  test takes it and drives the real management API, deciding what each
+  scenario needs (accept, counter, terminate, wait).
 
-**Result: 65 tests run, 12 passed, 53 failed — exactly the documented set.**
-(Re-run on 2026-10-17 after the provider started retrying an undelivered
-Agreement and telling the Consumer when it then terminates, which made
-`CN:02-01` pass; the 2026-10-16 run had 11 passed, and the 2026-09-19 run
-8, with only `CN:02-02` in `CN`. Re-run on 2026-10-24 after DCP
-authentication was added, with DCP off as the TCK requires: the same 65
-run, 12 passed, 53 failed, exactly the documented set.)
+**Result: 65 tests run, 43 passed, 22 failed, exactly the documented set.**
+(12 passed before the consumer role.)
 
 | Group | Total | Passed | Failed | Notes |
 |-------|------:|-------:|-------:|-------|
 | `MET` | 1 | 1 | 0 | Full pass, as expected — the metadata endpoint is fully implemented. |
 | `CAT` | 3 | 3 | 0 | Full pass. `CAT:01-01`/`CAT:01-02` needed `dsp.tck.properties`'s `CAT_01_01_DATASETID`/`CAT_01_02_DATASETID` overrides pointed at this bootstrap's one real seed dataset id (the TCK's own documented mechanism for this — see its README, "Catalog protocol"); `CAT:01-03` (not-found) passes with the TCK's own random default id. |
 | `CN` (provider) | 15 | 5 | 10 | `CN:01-04`, `CN:02-03` and `CN:03-01` follow the agree, verify, finalize path; `CN:02-02` passes because terminating an already terminated negotiation succeeds. `CN:02-01` passes only incidentally: the TCK consumer refuses the Agreement, so after its retries the provider terminates and sends a `ContractNegotiationTerminationMessage` — not a policy decision to terminate. The other 10 need the provider to counter-offer first or to terminate on its own by policy, which an always-agree provider never does. |
-| `CN_C` (consumer) | 16 | 0 | 16 | Out of scope: no consumer-role HTTP surface at all. |
+| `CN_C` (consumer) | 16 | 16 | 0 | Full pass. |
 | `TP` (provider) | 15 | 3 | 12 | `TP:03-01`, `TP:03-02` (reactive negative scenarios) and `TP:02-05` (a reactive termination) pass; the rest require the provider to spontaneously push a `TransferStartMessage`, which this bootstrap never does. Every `TP` test sends `TP_NN_NN_AGREEMENTID` from `dsp.tck.properties`, an agreement `tests/dsp_tck.rs` stores as finalized before the run. |
-| `TP_C` (consumer) | 15 | 0 | 15 | Out of scope: no consumer-role HTTP surface at all. |
-| **Total** | **65** | **12** | **53** | |
+| `TP_C` (consumer) | 15 | 15 | 0 | Full pass. The TCK itself disables `TP_C:02-04`. |
+| **Total** | **65** | **43** | **22** | |
 
 Two things worth recording about how this snapshot was actually produced,
 not just its numbers:
@@ -542,18 +601,44 @@ already-known failure set this asserts and why each entry fails, and how
 to reproduce this run yourself (`cargo test -p control-plane-http --test
 dsp_tck -- --ignored --nocapture`; takes a little over two minutes).
 
+## Exchanges with EDC 1.0.0
+
+**2026-12-24.** `crates/control-plane-http/tests/edc_exchange.rs` runs this
+control plane against EDC's own control plane, as released, over DSP with
+DCP off. It needs EDC to be built first (see the file) and is not in CI yet.
+All pass:
+
+| Consumer | Provider | Exchange |
+|---|---|---|
+| this | EDC | catalog, negotiation of an offer found there, `FINALIZED` |
+| this | EDC | counter-offer from EDC, accepted here, `FINALIZED` |
+| this | EDC | transfers: started and completed by EDC; started, then suspended and terminated here |
+| EDC | this | negotiation asked through EDC's management API, `FINALIZED` |
+| EDC | this | transfer started with a data plane's address, completed by EDC |
+
+It found two defects the TCK does not see, both fixed: EDC's 503 was taken
+for a refusal, and an offer was answered without the negotiation in the
+body, which EDC takes for a failed delivery.
+
+Not covered: DCP with EDC, EDC's data plane, resuming a transfer. EDC
+refuses requests without an `Authorization` header and agreements whose
+`assignee` is not its participant id. This control plane gives both only
+with DCP on, so a proxy in the test adds them: **with DCP off the two do not
+work together.**
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs three jobs on every push/PR to `main`:
 
 - **`quality`** — `cargo fmt --all -- --check`, `cargo clippy --workspace
   --all-targets -- -D warnings`, `cargo test --workspace` (which does not
-  run the `#[ignore]`d tests of `dsp_tck.rs` and `dps_tck.rs`). No Docker needed; this is the
+  run the `#[ignore]`d tests of `dsp_tck.rs`, `dps_tck.rs` and
+  `edc_exchange.rs`). No Docker needed; this is the
   fast, always-on gate.
 - **`dsp-tck`** — the DSP TCK conformance test described above, on
   `ubuntu-latest` (Docker preinstalled). Gating, not `allow-failure` — an
   exact-match assertion against a documented, narrowed scope lets this
   still catch real regressions even though the TCK container itself
   reports real failures on every run.
-- **`dps-tck`** — the Data Plane Signaling TCK's control plane tests
-  (`tests/dps_tck.rs`), with exact sets of passes and failures.
+- **`dps-tck`** — the Data Plane Signaling TCK's control plane tests, both
+  roles (`tests/dps_tck.rs`, version 1.3.3). All must pass.

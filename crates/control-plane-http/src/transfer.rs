@@ -1,7 +1,7 @@
 //! Transfer Process protocol HTTP surface, Provider role only, per the
 //! [Transfer Process HTTPS Binding](https://eclipse-dataspace-protocol-base.github.io/DataspaceProtocol/HEAD/#transfer-http)'s
-//! "Provider Path Bindings" table. Consumer callback endpoints are out of
-//! scope for this pass — see `../../../ARCHITECTURE.md`.
+//! "Provider Path Bindings" table. The Consumer role is in
+//! [`crate::consumer`].
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use control_plane_core::transfer::{
 use control_plane_graph::GraphError;
 
 use crate::auth::Participant;
-use crate::flow::{self, SignalError};
+use crate::flow::{self, Side, SignalError};
 use crate::state::AppState;
 
 fn store_error(
@@ -371,14 +371,18 @@ async fn transition(
                     t.transition(to)
                         .map_err(|_| Some((from, t.consumer_pid.clone())))?;
                 }
-                Ok(!repeated && flow::must_close(t))
+                Ok(!repeated && flow::must_close(t.state, t.progress()))
             })
         })
         .await;
     match result {
         Ok(Some(Ok(must_close))) => {
             if must_close && state.config.signaling.is_some() {
-                tokio::spawn(flow::close(Arc::downgrade(state), provider_pid.to_string()));
+                tokio::spawn(flow::close(
+                    Arc::downgrade(state),
+                    Side::Provider,
+                    provider_pid.to_string(),
+                ));
             }
             StatusCode::OK.into_response()
         }

@@ -41,6 +41,27 @@ pub struct Config {
     /// Data Plane Signaling. `None`: transfers have no data plane, and
     /// nothing listens for one.
     pub signaling: Option<SignalingConfig>,
+    /// The API the participant's own systems use this connector through as
+    /// a consumer. `None`: it can't be asked to act as one.
+    pub management: Option<ManagementConfig>,
+}
+
+/// The management API (see `management`).
+#[derive(Clone)]
+pub struct ManagementConfig {
+    /// Where it listens, apart from the DSP endpoints.
+    pub bind: SocketAddr,
+    /// The bearer token its callers must present.
+    pub token: String,
+}
+
+impl std::fmt::Debug for ManagementConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagementConfig")
+            .field("bind", &self.bind)
+            .field("token", &"***")
+            .finish()
+    }
 }
 
 /// Data Plane Signaling (see `signaling`).
@@ -78,15 +99,16 @@ impl Default for Config {
             store_path: None,
             dcp: None,
             signaling: None,
+            management: None,
         }
     }
 }
 
 impl Config {
     /// Reads `PORT`, `AGENT_ID`, `BASE_URL`, `DSP_PATH`, `GRAPH_STORE_PATH`,
-    /// the `DCP_*` variables ([`dcp_from_lookup`]) and the `SIGNALING_*`
-    /// ones ([`signaling_from_lookup`]) from the
-    /// environment, falling back to [`Config::default`] for anything unset
+    /// the `DCP_*` variables ([`dcp_from_lookup`]), the `SIGNALING_*` ones
+    /// ([`signaling_from_lookup`]) and the `MANAGEMENT_*` ones
+    /// ([`management_from_lookup`]) from the environment, falling back to [`Config::default`] for anything unset
     /// (an empty `GRAPH_STORE_PATH` counts as unset). An unusable `DCP_*`
     /// value is an error, never a silent fallback to no authentication.
     pub fn from_env() -> anyhow::Result<Self> {
@@ -104,6 +126,7 @@ impl Config {
                 .map(PathBuf::from),
             dcp: dcp_from_lookup(|name| std::env::var(name).ok())?,
             signaling: signaling_from_lookup(|name| std::env::var(name).ok())?,
+            management: management_from_lookup(|name| std::env::var(name).ok())?,
         })
     }
 
@@ -222,9 +245,55 @@ pub fn signaling_from_lookup(
     }))
 }
 
+/// The management API's configuration: `MANAGEMENT_BIND`, `address:port`
+/// (unset or empty turns it off), and `MANAGEMENT_TOKEN`, the bearer token
+/// its callers present. One without the other is an error.
+pub fn management_from_lookup(
+    get: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<ManagementConfig>> {
+    let get = |name: &str| {
+        get(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    match (get("MANAGEMENT_BIND"), get("MANAGEMENT_TOKEN")) {
+        (None, None) => Ok(None),
+        (Some(bind), Some(token)) => Ok(Some(ManagementConfig {
+            bind: bind
+                .parse()
+                .map_err(|e| anyhow::anyhow!("MANAGEMENT_BIND '{bind}': {e}"))?,
+            token,
+        })),
+        _ => anyhow::bail!("MANAGEMENT_BIND and MANAGEMENT_TOKEN must be set together"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn management_is_off_by_default_and_needs_a_token() {
+        let read = |vars: &[(&str, &str)]| {
+            management_from_lookup(|name| {
+                vars.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            })
+        };
+        assert!(read(&[]).unwrap().is_none());
+        assert!(read(&[("MANAGEMENT_BIND", "127.0.0.1:8082")]).is_err());
+        assert!(read(&[("MANAGEMENT_TOKEN", "t")]).is_err());
+        assert!(read(&[("MANAGEMENT_BIND", "nowhere"), ("MANAGEMENT_TOKEN", "t")]).is_err());
+        let config = read(&[
+            ("MANAGEMENT_BIND", "127.0.0.1:8082"),
+            ("MANAGEMENT_TOKEN", "s3cret"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.bind.port(), 8082);
+        assert!(!format!("{config:?}").contains("s3cret"));
+    }
 
     fn signaling(vars: &[(&str, &str)]) -> anyhow::Result<Option<SignalingConfig>> {
         signaling_from_lookup(|name| {

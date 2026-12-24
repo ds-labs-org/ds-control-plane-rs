@@ -7,6 +7,7 @@
 //! See `../../ARCHITECTURE.md`, "Contreforts: settings and runtime
 //! persistence".
 
+mod consumer;
 mod data_planes;
 mod policy;
 mod runtime;

@@ -248,9 +248,8 @@ fn contract_offer_type() -> String {
 }
 
 /// Sent by a Provider to initiate a negotiation, or to respond to a
-/// `ContractRequestMessage` with a counter-offer. Provided for
-/// completeness/consumer-role future work; this bootstrap's HTTP surface
-/// never sends one (provider role only — see `../../../ARCHITECTURE.md`).
+/// `ContractRequestMessage` with a counter-offer. This connector takes them
+/// as a Consumer and never sends one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractOfferMessage {
     #[serde(

@@ -39,7 +39,7 @@ jobs:
         run: cargo test --workspace
 
   dsp-tck:
-    name: Dataspace Protocol TCK (provider-role bootstrap scope)
+    name: Dataspace Protocol TCK (documented scope)
     runs-on: ubuntu-latest
 
     steps:
@@ -55,14 +55,14 @@ jobs:
       # GitHub-hosted ubuntu-latest runners have Docker preinstalled;
       # `testcontainers` (crates/control-plane-http/tests/dsp_tck.rs) drives
       # it directly to pull and run the real, official
-      # eclipsedataspacetck/dsp-tck-runtime:latest image against a real,
+      # eclipsedataspacetck/dsp-tck-runtime:1.0.3 image against a real,
       # in-process instance of this control plane — no mock, no
       # reimplementation of the TCK's own assertions.
       #
-      # This does NOT claim full DSP TCK conformance: this control plane is
-      # a bootstrap, provider-role only, with an always-allow stub policy
-      # and no automatic negotiation/transfer progression logic (see
-      # ../ARCHITECTURE.md, "Scope" and "TCK conformance snapshot"). The
+      # This does NOT claim full DSP TCK conformance: the consumer tests all
+      # pass, but the provider never counter-offers and never starts a
+      # transfer without a data plane (see ../ARCHITECTURE.md, "Scope" and
+      # "TCK conformance snapshot"). The
       # test asserts the exact, already-documented set of TCK failures that
       # scope implies — see crates/control-plane-http/tests/dsp_tck.rs —
       # so this job still gates merges: a real regression, or the TCK
@@ -71,7 +71,7 @@ jobs:
         run: cargo test -p control-plane-http --test dsp_tck -- --ignored --nocapture
 
   dps-tck:
-    name: Data Plane Signaling TCK (provider control plane)
+    name: Data Plane Signaling TCK (control plane)
     runs-on: ubuntu-latest
 
     steps:
@@ -85,7 +85,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       # The official eclipsedataspacetck/dps-tck-runtime image against an
-      # in-process control plane. The test asserts exactly which TCK tests
-      # pass and which fail (the consumer role is not implemented).
+      # in-process control plane. Every control plane test must pass.
       - name: Run the Data Plane Signaling TCK conformance test
         run: cargo test -p control-plane-http --test dps_tck -- --ignored --nocapture

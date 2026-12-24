@@ -1,6 +1,7 @@
 //! Runs the data flow behind a transfer: the control plane's side of
 //! [Data Plane Signaling](https://eclipse-dataplane-signaling.github.io/dataplane-signaling/HEAD/),
-//! provider role.
+//! provider role. [`crate::consumer`] drives the consumer's flows, with
+//! this module's client and its [`close`].
 //!
 //! A `DataAddress` gives access to data, so the rule throughout is that a
 //! flow never outlives its transfer: whatever ends a transfer, [`close`]
@@ -18,14 +19,14 @@ use std::time::Duration;
 use control_plane_core::common::{Agreement, DataAddress};
 use control_plane_core::dsp_context;
 use control_plane_core::signaling::{
-    DataFlowReasonMessage, DataFlowResumeMessage, DataFlowStartMessage, DataFlowState,
-    DataFlowStatusMessage,
+    DataFlowPrepareMessage, DataFlowReasonMessage, DataFlowResumeMessage, DataFlowStartMessage,
+    DataFlowStartedNotificationMessage, DataFlowState, DataFlowStatusMessage,
 };
 use control_plane_core::transfer::{
     FlowProgress, TransferCompletionMessage, TransferProcess, TransferStartMessage, TransferState,
     TransferTerminationMessage,
 };
-use control_plane_graph::DataPlane;
+use control_plane_graph::{ControlPlaneGraph, DataPlane, GraphError};
 use reqwest::{Method, StatusCode};
 
 use crate::callback::{CallbackError, Callbacks, TIMEOUT, segment};
@@ -119,7 +120,34 @@ impl DataPlanes {
         Self::status_of(response, &message.data_flow_id).await
     }
 
-    async fn status(
+    pub(crate) async fn prepare(
+        &self,
+        plane: &DataPlane,
+        message: &DataFlowPrepareMessage,
+    ) -> Result<DataFlowStatusMessage, SignalError> {
+        let response = self
+            .send(Method::POST, plane, "prepare", Some(message))
+            .await?;
+        Self::status_of(response, &message.data_flow_id).await
+    }
+
+    /// Tells a consumer's data plane that the provider has started.
+    pub(crate) async fn started(
+        &self,
+        plane: &DataPlane,
+        flow: &str,
+        data_address: Option<DataAddress>,
+    ) -> Result<(), SignalError> {
+        let path = format!("{}/started", segment(flow));
+        let body = DataFlowStartedNotificationMessage {
+            message_id: message_id(),
+            data_address,
+        };
+        self.send(Method::POST, plane, &path, Some(&body)).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn status(
         &self,
         plane: &DataPlane,
         flow: &str,
@@ -129,14 +157,14 @@ impl DataPlanes {
         Self::status_of(response, flow).await
     }
 
-    async fn suspend(&self, plane: &DataPlane, flow: &str) -> Result<(), SignalError> {
+    pub(crate) async fn suspend(&self, plane: &DataPlane, flow: &str) -> Result<(), SignalError> {
         let path = format!("{}/suspend", segment(flow));
-        let body = reason("the consumer suspended the transfer");
+        let body = reason("the transfer is suspended");
         self.send(Method::POST, plane, &path, Some(&body)).await?;
         Ok(())
     }
 
-    async fn resume(
+    pub(crate) async fn resume(
         &self,
         plane: &DataPlane,
         flow: &str,
@@ -416,7 +444,7 @@ async fn abort(state: &Weak<AppState>, pid: &str, why: String) {
         close_if_ended(state, pid).await;
         return;
     };
-    tokio::spawn(close(state.clone(), pid.to_string()));
+    tokio::spawn(close(state.clone(), Side::Provider, pid.to_string()));
     let message = TransferTerminationMessage {
         context: dsp_context(),
         type_: "TransferTerminationMessage".to_string(),
@@ -445,52 +473,102 @@ pub async fn send_completion(state: Weak<AppState>, transfer: TransferProcess) {
     }
 }
 
-/// Whether the flow of `t` must be ended now. While its start signal is in
-/// flight there may be nothing to end yet: [`begin`] does it afterwards.
-pub fn must_close(t: &TransferProcess) -> bool {
-    t.state.is_terminal()
-        && matches!(
-            t.progress(),
-            Some(FlowProgress::Accepted | FlowProgress::Open)
-        )
+/// Which role this connector plays in a transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The transfer is known by its `providerPid`.
+    Provider,
+    /// By its `consumerPid`.
+    Consumer,
+}
+
+/// Whether the flow of a transfer in `state` must be ended now. While its
+/// first signal is in flight there may be nothing to end yet: whoever sent
+/// it ([`begin`], [`crate::consumer::begin_transfer`]) does it afterwards.
+pub fn must_close(state: TransferState, progress: Option<FlowProgress>) -> bool {
+    state.is_terminal() && matches!(progress, Some(FlowProgress::Accepted | FlowProgress::Open))
 }
 
 async fn close_if_ended(state: &Weak<AppState>, pid: &str) {
     if let Some(Ok((transfer, _))) = load(state, pid).await
-        && must_close(&transfer)
+        && must_close(transfer.state, transfer.progress())
     {
-        tokio::spawn(close(state.clone(), pid.to_string()));
+        tokio::spawn(close(state.clone(), Side::Provider, pid.to_string()));
+    }
+}
+
+/// The data plane whose flow for the transfer `pid` is to be ended, and
+/// whether the transfer is `COMPLETED`; `None` if there is nothing to end.
+fn to_close(
+    graph: &ControlPlaneGraph,
+    side: Side,
+    pid: &str,
+) -> Result<Option<(DataPlane, bool)>, SignalError> {
+    let store = |e: GraphError| SignalError::Store(e.to_string());
+    let found = match side {
+        Side::Provider => graph
+            .transfer(pid)
+            .map_err(store)?
+            .map(|t| (t.state, t.data_flow)),
+        Side::Consumer => graph
+            .consumer_transfer(pid)
+            .map_err(store)?
+            .map(|t| (t.state, t.data_flow)),
+    };
+    let Some((state, Some(flow))) = found else {
+        return Ok(None);
+    };
+    if !must_close(state, Some(flow.progress)) {
+        return Ok(None);
+    }
+    let plane = graph
+        .data_plane(&flow.data_plane_id)
+        .map_err(store)?
+        .ok_or(SignalError::Unregistered(flow.data_plane_id))?;
+    Ok(Some((plane, state == TransferState::Completed)))
+}
+
+/// Records that the data plane has ended the flow of `pid`.
+async fn closed(state: &Weak<AppState>, side: Side, pid: &str) {
+    let id = pid.to_string();
+    let stored = AppState::with_graph_of(state, move |g| match side {
+        Side::Provider => g
+            .update_transfer(&id, |t| {
+                t.set_progress(FlowProgress::Closed);
+                Ok::<_, ()>(())
+            })
+            .map(|_| ()),
+        Side::Consumer => g
+            .update_consumer_transfer(&id, |t| {
+                t.set_progress(FlowProgress::Closed);
+                Ok::<_, ()>(())
+            })
+            .map(|_| ()),
+    })
+    .await;
+    if let Some(Err(error)) = stored {
+        tracing::error!(%pid, %error, "transfer store error");
     }
 }
 
 /// Ends the flow of the ended transfer `pid`, however many attempts it
 /// takes: until then, the consumer's access is still open.
-pub async fn close(state: Weak<AppState>, pid: String) {
+pub async fn close(state: Weak<AppState>, side: Side, pid: String) {
     let mut delay = Duration::from_millis(200);
     loop {
         let Some(client) = data_planes(&state) else {
             return;
         };
-        let ended = match load(&state, &pid).await {
-            None => return,
-            Some(Ok((transfer, _))) if !must_close(&transfer) => return,
-            Some(Ok((transfer, plane))) => {
-                let completed = transfer.state == TransferState::Completed;
-                client.end(&plane, &pid, completed).await
-            }
+        let id = pid.clone();
+        let ended = match AppState::with_graph_of(&state, move |g| to_close(g, side, &id)).await {
+            None | Some(Ok(None)) => return,
+            Some(Ok(Some((plane, completed)))) => client.end(&plane, &pid, completed).await,
             Some(Err(error)) => Err(error),
         };
         match ended {
-            Ok(()) => {
-                update(&state, &pid, |t| {
-                    t.set_progress(FlowProgress::Closed);
-                    true
-                })
-                .await;
-                return;
-            }
+            Ok(()) => return closed(&state, side, &pid).await,
             Err(error) => {
-                tracing::warn!(provider_pid = %pid, %error, retry_in = ?delay, "could not end the data flow: the consumer may still have access");
+                tracing::warn!(%pid, ?side, %error, retry_in = ?delay, "could not end the data flow: its access may still be open");
             }
         }
         tokio::time::sleep(delay).await;
