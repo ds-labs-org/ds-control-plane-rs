@@ -15,9 +15,13 @@
 //!   cargo test -p control-plane-http --test edc_exchange -- --ignored --nocapture
 //! ```
 //!
-//! One thing is not as in production: EDC refuses a request without an
-//! `Authorization` header, and this control plane sends one only with DCP
-//! on. So its messages go through a proxy that adds one.
+//! DCP is off on both sides, so a proxy stands in for two things only DCP
+//! gives, on the way to EDC:
+//!
+//! - an `Authorization` header, without which EDC refuses a request;
+//! - the consumer's id as the `assignee` of an agreement. With DCP off this
+//!   control plane doesn't know it and writes the `consumerPid`, which EDC
+//!   refuses: **with DCP off, EDC can't negotiate with it as a consumer.**
 
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -38,10 +42,16 @@ use serde_json::{Value, json};
 const EDC_DEFAULT_PORT: u16 = 28380;
 const EDC_MANAGEMENT_PORT: u16 = 28381;
 const EDC_DSP_PORT: u16 = 28382;
-/// Where EDC's test extension takes requests to act as a consumer.
+/// Where EDC's test extension takes requests to start transfers under the
+/// agreements it made up.
 const EDC_TRIGGER_PORT: u16 = 28387;
+/// What EDC is called.
+const EDC: &str = "participantContextId";
 const FORMAT: &str = "HttpData-PULL";
 const TOKEN: &str = "token";
+/// Who EDC's test identity service takes every caller for, so what this
+/// control plane has to be called.
+const US: &str = "TCK_PARTICIPANT";
 
 struct Edc {
     process: Child,
@@ -62,7 +72,7 @@ impl Edc {
             .expect("EDC_CONNECTOR must be the launcher of EDC's connector; see this file's doc");
         let proxy = proxy(format!("http://127.0.0.1:{EDC_DSP_PORT}")).await;
         let settings = [
-            ("edc.participant.id", "participantContextId".to_string()),
+            ("edc.participant.id", EDC.to_string()),
             ("edc.component.id", "edc-exchange".to_string()),
             ("edc.hostname", "127.0.0.1".to_string()),
             ("web.http.port", EDC_DEFAULT_PORT.to_string()),
@@ -102,17 +112,19 @@ impl Edc {
     }
 
     /// Asks EDC to act as a consumer.
-    async fn trigger(&self, path: &str, request: Value) {
-        let url = format!("http://127.0.0.1:{EDC_TRIGGER_PORT}/tck/{path}/requests");
+    async fn ask(&self, port: u16, path: &str, request: Value) {
+        let url = format!("http://127.0.0.1:{port}{path}");
         let sent = reqwest::Client::new().post(url).json(&request).send().await;
-        let status = sent.unwrap().status();
-        assert!(status.is_success(), "{path}: {status}");
+        let answer = sent.unwrap();
+        let status = answer.status();
+        let answer = answer.text().await.unwrap();
+        assert!(status.is_success(), "{path}: {status} {answer}");
     }
 }
 
-/// Polls `f` for up to a minute.
+/// Polls `f` for up to 20 seconds.
 async fn eventually<T, F: Future<Output = Option<T>>>(what: &str, f: impl Fn() -> F) -> T {
-    for _ in 0..600 {
+    for _ in 0..200 {
         if let Some(found) = f().await {
             return found;
         }
@@ -121,7 +133,8 @@ async fn eventually<T, F: Future<Output = Option<T>>>(what: &str, f: impl Fn() -
     panic!("waited too long for {what}");
 }
 
-/// Passes requests on to `target` with an `Authorization` header.
+/// Passes requests on to `target` with what DCP would have added; see this
+/// file's doc.
 async fn proxy(target: String) -> String {
     async fn forward(
         State((http, target)): State<(reqwest::Client, String)>,
@@ -129,6 +142,13 @@ async fn proxy(target: String) -> String {
         uri: Uri,
         body: Bytes,
     ) -> Response {
+        let body = match serde_json::from_slice::<Value>(&body) {
+            Ok(mut message) if message["@type"] == "ContractAgreementMessage" => {
+                message["agreement"]["assignee"] = EDC.into();
+                Bytes::from(message.to_string())
+            }
+            _ => body,
+        };
         let answer = http
             .request(method.clone(), format!("{target}{uri}"))
             .header("authorization", "test")
@@ -170,6 +190,7 @@ impl Connector {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let bind = "127.0.0.1:0".parse().unwrap();
         let config = Config {
+            agent_id: US.to_string(),
             base_url: base_url.clone(),
             management: Some(ManagementConfig {
                 bind,
@@ -188,7 +209,8 @@ impl Connector {
             .unwrap();
         let management = app.management.as_ref().unwrap().0.local_addr().unwrap();
         let connector = Self {
-            dsp: format!("{base_url}/dsp/2025-1"),
+            // Through a proxy only to log what EDC sends.
+            dsp: format!("{}/dsp/2025-1", proxy(base_url).await),
             management: format!("http://{management}/management/v1"),
             graph: app.graph.clone(),
             http: reqwest::Client::new(),
@@ -226,7 +248,7 @@ impl Connector {
         let offer = json!({"@id": "o", "target": "ATP0101"});
         let mut n = ConsumerNegotiation::new(
             format!("urn:uuid:{}", uuid::Uuid::new_v4()),
-            "participantContextId",
+            EDC,
             edc.dsp.clone(),
             serde_json::from_value(offer).unwrap(),
         );
@@ -248,7 +270,7 @@ fn granted(agreement: &str) -> ContractNegotiation {
     n.state = NegotiationState::Finalized;
     let policy = json!({
         "@id": agreement, "target": "ATP0101", "timestamp": "2026-12-24T00:00:00Z",
-        "assigner": "us", "assignee": "TCK_PARTICIPANT", "permission": [{"action": "use"}]
+        "assigner": US, "assignee": US, "permission": [{"action": "use"}]
     });
     n.agreement = Some(serde_json::from_value(policy).unwrap());
     n
@@ -293,7 +315,7 @@ async fn edc_and_this_control_plane_understand_each_other() {
 
 async fn we_negotiate_what_is_in_edcs_catalog(edc: &Edc) {
     let us = Connector::start(false).await;
-    let whom = json!({"providerId": "participantContextId", "providerAddress": edc.dsp});
+    let whom = json!({"providerId": EDC, "providerAddress": edc.dsp});
     let catalog = us.ask(Method::POST, "/catalog", whom.clone()).await;
     let datasets = catalog["dataset"].as_array().expect("datasets");
     // The asset EDC agrees to at once, and finalizes.
@@ -312,7 +334,7 @@ async fn we_negotiate_what_is_in_edcs_catalog(edc: &Edc) {
 /// finalizes.
 async fn we_accept_edcs_counter_offer(edc: &Edc) {
     let us = Connector::start(false).await;
-    let whom = json!({"providerId": "participantContextId", "providerAddress": edc.dsp});
+    let whom = json!({"providerId": EDC, "providerAddress": edc.dsp});
     let catalog = us.ask(Method::POST, "/catalog", whom.clone()).await;
     let datasets = catalog["dataset"].as_array().expect("datasets");
     let dataset = datasets.iter().find(|d| d["@id"] == "ACN0103").unwrap();
@@ -346,10 +368,17 @@ async fn we_transfer_from_edc(edc: &Edc) {
 async fn edc_negotiates_with_us(edc: &Edc) {
     let us = Connector::start(false).await;
     let request = json!({
-        "providerId": "us", "connectorAddress": us.dsp,
-        "offerId": "offer-1", "datasetId": "ACNC0104"
+        "@context": ["https://w3id.org/edc/connector/management/v2"],
+        "@type": "ContractRequest",
+        "counterPartyAddress": us.dsp,
+        "protocol": "dataspace-protocol-http:2025-1",
+        "policy": {
+            "@id": "offer-1", "@type": "Offer", "assigner": US,
+            "target": "ACNC0104", "permission": [{"action": "use"}]
+        }
     });
-    edc.trigger("negotiations", request).await;
+    let path = "/api/management/v4/contractnegotiations";
+    edc.ask(EDC_MANAGEMENT_PORT, path, request).await;
     eventually("EDC's negotiation to be finalized", || async {
         let all = us.graph.negotiations().unwrap();
         all.into_iter()
@@ -369,10 +398,11 @@ async fn edc_transfers_from_us(edc: &Edc) {
     };
     us.graph.put_data_plane(&plane).unwrap();
     let request = json!({
-        "providerId": "us", "connectorAddress": us.dsp,
+        "providerId": US, "connectorAddress": us.dsp,
         "agreementId": "ATPC0202", "format": FORMAT
     });
-    edc.trigger("transfers", request).await;
+    edc.ask(EDC_TRIGGER_PORT, "/tck/transfers/requests", request)
+        .await;
     eventually("EDC to complete its transfer", || async {
         let all = us.graph.transfers().unwrap();
         all.into_iter()
