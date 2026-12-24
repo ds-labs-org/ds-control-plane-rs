@@ -5,11 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "DCP (Decentralized Claims Protocol) verifier side for ds-control-plane-rs: checks a counterparty's Self-Issued ID Token, queries its Credential Service and verifies the presentation and credentials it returns, and holds the control plane's own did:web identity."
+description = "DCP (Decentralized Claims Protocol) verifier side for ds-control-plane-rs: checks a counterparty's Self-Issued ID Token, queries its Credential Service and verifies the presentation and credentials it returns, and gets the control plane's own tokens from its participant's token service."
 
 [dependencies]
 ds-dcp-core-rs = { workspace = true }
-p256 = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -20,4 +19,3 @@ uuid = { workspace = true }
 [dev-dependencies]
 axum = { workspace = true }
 tokio = { workspace = true }
-tempfile = "3"

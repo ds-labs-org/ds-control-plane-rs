@@ -37,8 +37,8 @@ pub struct AppState {
     pub data_planes: DataPlanes,
     /// Where the data of this connector's own transfers can be fetched.
     pub addresses: Addresses,
-    /// DCP authentication of counterparties (`config.dcp`), with this
-    /// connector's own DCP identity. `None`: DSP endpoints are
+    /// DCP authentication of counterparties (`config.dcp`), and this
+    /// participant's own tokens. `None`: DSP endpoints are
     /// unauthenticated.
     pub dcp: Option<Arc<Dcp>>,
 }
@@ -53,8 +53,10 @@ impl AppState {
     /// rewritten on every start; the catalog lives only in the settings
     /// graph and is never overwritten once present.
     ///
-    /// With `config.dcp`, also loads (or generates) this connector's DCP
-    /// signing key; an unusable DCP configuration is an error.
+    /// With `config.dcp`, the identity is its DID: other participants know
+    /// this one by the DID in its tokens, and EDC refuses an agreement whose
+    /// `assigner` is anything else. An unusable DCP configuration is an
+    /// error.
     pub fn open(config: Config) -> anyhow::Result<Self> {
         let dcp = match &config.dcp {
             Some(dcp) => Some(Arc::new(Dcp::new(dcp.clone())?)),
@@ -65,7 +67,10 @@ impl AppState {
             None => ControlPlaneGraph::open_in_memory()?,
         };
         let settings = ConnectorSettings {
-            agent_id: config.agent_id.clone(),
+            agent_id: match &config.dcp {
+                Some(dcp) => dcp.did.clone(),
+                None => config.agent_id.clone(),
+            },
             base_url: config.base_url.clone(),
             dsp_path: config.dsp_path.clone(),
             catalog_id: SEED_CATALOG_ID.to_string(),

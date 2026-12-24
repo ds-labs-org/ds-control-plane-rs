@@ -2,7 +2,8 @@
 //! play the Consumer (its `did:web` document, a Credential Service that
 //! checks the control plane's token the way `ds-identity-hub-rs` does and
 //! answers with a signed presentation, and its callback address) and the
-//! credential issuers, all through `dcp_core`.
+//! credential issuers, all through `dcp_core`. The control plane's own
+//! participant has a stand-in hub too, whose token service signs for it.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -13,7 +14,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use control_plane_dcp::DcpConfig;
+use control_plane_dcp::{DcpConfig, StsConfig};
 use control_plane_http::config::{Config, ManagementConfig};
 use dcp_core::{
     DcpKeyPair, decode_jws_unverified, find_verifying_key, now_secs, resolve_did, sign_jws,
@@ -120,6 +121,7 @@ impl Consumer {
         let router = axum::Router::new()
             .route("/consumer/did.json", get(consumer_did))
             .route("/cs/presentations/query", post(presentation_query))
+            .route("/sts/token", post(sts_token))
             .route("/cb/negotiations/{pid}/{kind}", post(callback))
             .route("/cb/negotiations/request", post(contract_requested))
             .with_state(consumer.clone());
@@ -143,15 +145,15 @@ impl Consumer {
     }
 
     /// The claims of a valid Self-Issued ID Token to `audience`, with an
-    /// access token (as the Consumer's STS would mint it: bound to the
-    /// verifier) in its `token` claim.
+    /// access token (as the Consumer's STS would mint it: to itself, for
+    /// the verifier to present) in its `token` claim.
     fn claims(&self, audience: &str) -> Value {
         let now = now_secs();
         let access_token = sign_jws(
             &json!({
                 "iss": self.did(),
-                "sub": self.did(),
-                "aud": audience,
+                "sub": audience,
+                "aud": self.did(),
                 "scope": format!("org.eclipse.dspace.dcp.vc.type:{MEMBERSHIP}:read"),
                 "iat": now,
                 "exp": now + 300,
@@ -226,6 +228,26 @@ async fn contract_requested(
     Json(ack)
 }
 
+const STS_SECRET: &str = "sts-secret";
+
+/// The participant's token service, as the identity hub's: a token for
+/// `audience` with either a new access token or the one given.
+async fn sts_token(
+    State(c): State<Consumer>,
+    axum::Form(form): axum::Form<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    if form["client_secret"] != STS_SECRET || form["grant_type"] != "client_credentials" {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut claims = c.claims(&form["audience"]);
+    if let Some(token) = form.get("token") {
+        claims["token"] = json!(token);
+    } else if !form.contains_key("bearer_access_scope") {
+        claims.as_object_mut().unwrap().remove("token");
+    }
+    Json(json!({"access_token": c.sign(&claims), "expires_in": 300})).into_response()
+}
+
 /// The Credential Service: checks the verifier's Self-Issued ID Token as
 /// the identity hub's `presentation_query` does (signature by a key of the
 /// resolved `iss` DID listed for capabilityInvocation, `iss` = `sub`, `aud`
@@ -273,7 +295,7 @@ async fn presentation_query(
     let nested_ok = verify_jws_signature(nested, &c.key.signing_key().verifying_key().clone())
         .is_ok()
         && decode_jws_unverified(nested)
-            .map(|(_, _, p)| p["aud"] == verifier.as_str() && p["iss"] == c.did())
+            .map(|(_, _, p)| p["sub"] == verifier.as_str() && p["aud"] == c.did())
             .unwrap_or(false);
     if !nested_ok {
         return refuse("nested access token not ours or not bound to the verifier");
@@ -333,6 +355,8 @@ async fn presentation_query(
 
 struct ControlPlane {
     did: String,
+    /// Its participant's identity hub.
+    hub: Consumer,
     base: String,
     /// The management API, if it is on.
     management: String,
@@ -340,8 +364,13 @@ struct ControlPlane {
     http: reqwest::Client,
 }
 
-fn dcp_config(did: &str, trusted: &[&Issuer]) -> DcpConfig {
-    let mut dcp = DcpConfig::new(did);
+fn dcp_config(hub: &Consumer, trusted: &[&Issuer]) -> DcpConfig {
+    let sts = StsConfig {
+        token_url: format!("{}/sts/token", hub.base),
+        client_id: hub.did().to_string(),
+        client_secret: STS_SECRET.to_string(),
+    };
+    let mut dcp = DcpConfig::new(hub.did(), sts);
     dcp.trusted_issuers = trusted.iter().map(|i| i.did().to_string()).collect();
     dcp.allowed_hosts = vec!["127.0.0.1".to_string()];
     dcp.insecure_http = true;
@@ -356,15 +385,15 @@ impl ControlPlane {
 
     async fn start_with(trusted: &[&Issuer], tweak: impl FnOnce(&mut Config)) -> Self {
         let (listener, addr) = listen().await;
-        let did = did_at(addr, "cp");
+        let hub = Consumer::start().await;
         let mut config = Config {
             port: 0,
             base_url: format!("http://{addr}"),
-            dcp: Some(dcp_config(&did, trusted)),
+            dcp: Some(dcp_config(&hub, trusted)),
             ..Config::default()
         };
         tweak(&mut config);
-        Self::serve(config, listener, addr, did).await
+        Self::serve(config, listener, addr, hub).await
     }
 
     /// A control plane with DCP off.
@@ -375,14 +404,14 @@ impl ControlPlane {
             base_url: format!("http://{addr}"),
             ..Config::default()
         };
-        Self::serve(config, listener, addr, String::new()).await
+        Self::serve(config, listener, addr, Consumer::start().await).await
     }
 
     async fn serve(
         config: Config,
         listener: tokio::net::TcpListener,
         addr: SocketAddr,
-        did: String,
+        hub: Consumer,
     ) -> Self {
         let app = control_plane_http::build_with_listener(config, listener)
             .await
@@ -393,7 +422,8 @@ impl ControlPlane {
         });
         tokio::spawn(control_plane_http::serve(app));
         Self {
-            did,
+            did: hub.did().to_string(),
+            hub,
             base: format!("http://{addr}"),
             management,
             graph,
@@ -564,18 +594,13 @@ async fn every_dsp_endpoint_needs_a_token_and_answers_with_its_own_error() {
 }
 
 #[tokio::test]
-async fn the_version_endpoint_and_the_did_document_need_no_token() {
+async fn the_version_endpoint_needs_no_token() {
     let issuer = Issuer::start().await;
     let cp = ControlPlane::start(&[&issuer]).await;
     let (status, _) = cp
         .call("GET", "/.well-known/dspace-version", None, None)
         .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, doc) = cp.call("GET", "/cp/did.json", None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(doc["id"], cp.did);
-    let kid = doc["verificationMethod"][0]["id"].clone();
-    assert_eq!(doc["capabilityInvocation"][0], kid);
 }
 
 #[tokio::test]
@@ -767,8 +792,6 @@ async fn with_dcp_off_nothing_changes() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = cp.call("GET", "/cp/did.json", None, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 // ---- binding to the authenticated participant ----
@@ -1254,4 +1277,69 @@ async fn an_agreement_for_another_participant_is_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (_, body) = cp.dsp(&provider, "GET", &path, None).await;
     assert_eq!(body["state"], "TERMINATED");
+}
+
+/// Two participants, each a control plane with its own hub, and each side
+/// checking the other's token.
+#[tokio::test]
+async fn two_control_planes_negotiate_with_their_credentials() {
+    let issuer = Issuer::start().await;
+    let provider = ControlPlane::start(&[&issuer]).await;
+    let consumer = start_as_consumer(&issuer).await;
+    let ask = async |method: reqwest::Method, path: &str, body: Value| {
+        let url = format!("{}{path}", consumer.management);
+        let request = consumer.http.request(method, url);
+        let request = request.bearer_auth(MANAGEMENT_TOKEN).json(&body);
+        let answer = request.send().await.unwrap();
+        (
+            answer.status().as_u16(),
+            answer.json::<Value>().await.unwrap(),
+        )
+    };
+    let mut request = json!({
+        "providerId": provider.did,
+        "providerAddress": format!("{}{DSP}", provider.base),
+    });
+    // Not a member yet.
+    let (status, body) = ask(reqwest::Method::POST, "/catalog", request.clone()).await;
+    assert_eq!(status, 502, "{body}");
+
+    let vc = issuer.issue(&consumer.did, MEMBERSHIP);
+    consumer.hub.credentials.lock().unwrap().push(vc);
+    let (status, catalog) = ask(reqwest::Method::POST, "/catalog", request.clone()).await;
+    assert_eq!(status, 200, "{catalog}");
+    assert_eq!(catalog["participantId"], provider.did);
+
+    request["offer"] = contract_request("", None)["offer"].clone();
+    let (status, body) = ask(reqwest::Method::POST, "/negotiations", request).await;
+    assert_eq!(status, 201, "{body}");
+    let path = format!("/negotiations/{}", body["id"].as_str().unwrap());
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = ask(reqwest::Method::GET, &path, Value::Null).await.1;
+        if last["state"] == "FINALIZED" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(last["state"], "FINALIZED", "{last}");
+    assert_eq!(last["agreement"]["assigner"], provider.did);
+    assert_eq!(last["agreement"]["assignee"], consumer.did);
+}
+
+/// The caller did nothing wrong: a 401 would end its process.
+#[tokio::test]
+async fn without_its_own_token_service_a_caller_is_told_to_try_again() {
+    let issuer = Issuer::start().await;
+    let cp = ControlPlane::start_with(&[&issuer], |config| {
+        config.dcp.as_mut().unwrap().sts.client_secret = "wrong".to_string();
+    })
+    .await;
+    let member = Consumer::with_credential(&issuer, MEMBERSHIP).await;
+    let (status, body) = cp
+        .dsp(&member, "POST", "/catalog/request", Some(catalog_request()))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["code"], "503");
+    assert!(!body.to_string().contains("token service"), "{body}");
 }

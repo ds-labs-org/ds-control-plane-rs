@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use control_plane_dcp::{DEFAULT_REQUIRED_SCOPE, DcpConfig};
+use control_plane_dcp::{DEFAULT_REQUIRED_SCOPE, DcpConfig, StsConfig};
 
 /// Runtime configuration for the control plane HTTP server.
 #[derive(Debug, Clone)]
@@ -142,21 +142,27 @@ impl Config {
 ///
 /// - `DCP_DID`: this connector's `did:web` DID. Unset or empty turns DCP
 ///   off (`None`); any other `DCP_*` variable set without it is an error.
-/// - `DCP_KEY_FILE`: its P-256 private key, a PKCS#8 or SEC1 PEM or an EC
-///   JWK. Unset: a key is generated at startup (with a warning).
+/// - `DCP_STS_URL`, `DCP_STS_CLIENT_ID`, `DCP_STS_CLIENT_SECRET`: the token
+///   service of this participant's identity hub. All required.
 /// - `DCP_TRUSTED_ISSUERS`: issuer DIDs whose credentials are accepted,
 ///   comma-separated. Unset or empty trusts nobody.
 /// - `DCP_REQUIRED_SCOPES`: the scopes a counterparty must hold credentials
 ///   for, separated by commas or spaces. Default
 ///   `org.eclipse.dspace.dcp.vc.type:MembershipCredential:read`.
+/// - `DCP_PRESENTED_SCOPES`: the scopes of this participant's own
+///   credentials its messages let the receiver read. Default: the required
+///   ones.
 /// - `DCP_ALLOWED_HOSTS`: hosts the verifier may contact to resolve
 ///   counterparty DIDs and query their Credential Services,
 ///   comma-separated (trusted issuers' hosts are added). Unset allows none.
 /// - `DCP_INSECURE_HTTP`: `true` resolves `did:web` over `http` and accepts
 ///   `http` Credential Services. Tests and local setups only.
 pub fn dcp_from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<DcpConfig>> {
-    const OTHERS: [&str; 5] = [
-        "DCP_KEY_FILE",
+    const OTHERS: [&str; 8] = [
+        "DCP_STS_URL",
+        "DCP_STS_CLIENT_ID",
+        "DCP_STS_CLIENT_SECRET",
+        "DCP_PRESENTED_SCOPES",
         "DCP_TRUSTED_ISSUERS",
         "DCP_REQUIRED_SCOPES",
         "DCP_ALLOWED_HOSTS",
@@ -181,14 +187,30 @@ pub fn dcp_from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<O
             .map(String::from)
             .collect()
     };
-    let mut dcp = DcpConfig::new(did);
-    dcp.key_file = get("DCP_KEY_FILE")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    if get("DCP_KEY_FILE").is_some_and(|v| !v.is_empty()) {
+        anyhow::bail!(
+            "DCP_KEY_FILE is no longer used: the participant's identity hub holds its key. Set DCP_DID to the hub's DID, and DCP_STS_URL, DCP_STS_CLIENT_ID and DCP_STS_CLIENT_SECRET to its token service"
+        );
+    }
+    let required = |name: &str| {
+        get(name)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{name} is required with DCP_DID"))
+    };
+    let sts = StsConfig {
+        token_url: required("DCP_STS_URL")?,
+        client_id: required("DCP_STS_CLIENT_ID")?,
+        client_secret: required("DCP_STS_CLIENT_SECRET")?,
+    };
+    let mut dcp = DcpConfig::new(did, sts);
     dcp.trusted_issuers = list("DCP_TRUSTED_ISSUERS", &[',']);
     dcp.required_scopes = match get("DCP_REQUIRED_SCOPES") {
         Some(_) => list("DCP_REQUIRED_SCOPES", &[',', ' ', '\t', '\n']),
         None => vec![DEFAULT_REQUIRED_SCOPE.to_string()],
+    };
+    dcp.presented_scopes = match get("DCP_PRESENTED_SCOPES") {
+        Some(_) => list("DCP_PRESENTED_SCOPES", &[',', ' ', '\t', '\n']),
+        None => dcp.required_scopes.clone(),
     };
     dcp.allowed_hosts = list("DCP_ALLOWED_HOSTS", &[',']);
     dcp.insecure_http = flag("DCP_INSECURE_HTTP", get("DCP_INSECURE_HTTP"))?;
@@ -321,6 +343,16 @@ mod tests {
         assert!(!format!("{config:?}").contains("s3cret"));
     }
 
+    const STS: [(&str, &str); 3] = [
+        ("DCP_STS_URL", "https://hub.example/sts/token"),
+        ("DCP_STS_CLIENT_ID", "cp"),
+        ("DCP_STS_CLIENT_SECRET", "s3cret"),
+    ];
+
+    fn with_sts<'a>(vars: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        [vars, STS.as_slice()].concat()
+    }
+
     fn lookup(vars: &[(&str, &str)]) -> anyhow::Result<Option<DcpConfig>> {
         let vars: Vec<(String, String)> = vars
             .iter()
@@ -338,37 +370,53 @@ mod tests {
 
     #[test]
     fn the_dcp_variables_are_read() {
-        let dcp = lookup(&[
+        let dcp = lookup(&with_sts(&[
             ("DCP_DID", "did:web:cp.example"),
-            ("DCP_KEY_FILE", "/run/secrets/key.pem"),
             ("DCP_TRUSTED_ISSUERS", "did:web:a, did:web:b,"),
             ("DCP_ALLOWED_HOSTS", "consumer.example,other.example"),
             ("DCP_INSECURE_HTTP", "true"),
-        ])
+        ]))
         .unwrap()
         .unwrap();
         assert_eq!(dcp.did, "did:web:cp.example");
-        assert_eq!(dcp.key_file, Some(PathBuf::from("/run/secrets/key.pem")));
+        assert_eq!(dcp.sts.token_url, "https://hub.example/sts/token");
+        assert_eq!(dcp.sts.client_id, "cp");
+        assert_eq!(dcp.sts.client_secret, "s3cret");
+        assert!(!format!("{dcp:?}").contains("s3cret"));
         assert_eq!(dcp.trusted_issuers, ["did:web:a", "did:web:b"]);
         assert_eq!(dcp.required_scopes, [DEFAULT_REQUIRED_SCOPE]);
         assert_eq!(dcp.allowed_hosts, ["consumer.example", "other.example"]);
         assert!(dcp.insecure_http);
 
-        let dcp = lookup(&[
+        let dcp = lookup(&with_sts(&[
             ("DCP_DID", "did:web:cp.example"),
             (
                 "DCP_REQUIRED_SCOPES",
                 "org.eclipse.dspace.dcp.vc.type:A:read org.eclipse.dspace.dcp.vc.type:B:read",
             ),
-        ])
+        ]))
         .unwrap()
         .unwrap();
         assert_eq!(dcp.required_scopes.len(), 2);
+        assert_eq!(dcp.presented_scopes, dcp.required_scopes);
         assert!(dcp.trusted_issuers.is_empty());
         assert!(dcp.allowed_hosts.is_empty());
         assert!(!dcp.insecure_http);
-        assert_eq!(dcp.key_file, None);
 
-        assert!(lookup(&[("DCP_DID", "did:web:x"), ("DCP_INSECURE_HTTP", "maybe")]).is_err());
+        let wrong = [("DCP_DID", "did:web:x"), ("DCP_INSECURE_HTTP", "maybe")];
+        assert!(lookup(&with_sts(&wrong)).is_err());
+    }
+
+    #[test]
+    fn dcp_needs_the_token_service_and_no_key() {
+        for missing in STS {
+            let mut vars = with_sts(&[("DCP_DID", "did:web:x")]);
+            vars.retain(|v| *v != missing);
+            let error = lookup(&vars).unwrap_err().to_string();
+            assert!(error.contains(missing.0), "{error}");
+        }
+        let old = [("DCP_DID", "did:web:x"), ("DCP_KEY_FILE", "/key.pem")];
+        let error = lookup(&with_sts(&old)).unwrap_err().to_string();
+        assert!(error.contains("no longer used"), "{error}");
     }
 }

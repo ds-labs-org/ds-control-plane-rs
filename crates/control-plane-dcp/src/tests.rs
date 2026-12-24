@@ -5,12 +5,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dcp_core::{DcpKeyPair, b64_encode, decode_jws_unverified, now_secs, sign_jws};
+use dcp_core::{DcpKeyPair, now_secs, sign_jws};
 use serde_json::{Value, json};
 
 use crate::{
-    Dcp, DcpConfig, DcpError, Identity, OutboundPolicy, SeenJtiCache, check_credential_claims,
-    credential_type_of_scope, did_web_path,
+    Access, Dcp, DcpConfig, DcpError, OutboundPolicy, SeenJtiCache, StsConfig,
+    check_credential_claims, credential_type_of_scope,
 };
 
 // ---- outbound policy ----
@@ -65,109 +65,23 @@ fn a_vc_type_scope_names_its_credential_type() {
     );
 }
 
-// ---- identity ----
-
-#[test]
-fn a_did_web_resolves_to_the_path_it_is_served_at() {
-    assert_eq!(
-        did_web_path("did:web:localhost%3A8080:cp").unwrap(),
-        "/cp/did.json"
-    );
-    assert_eq!(
-        did_web_path("did:web:example.com:a:b").unwrap(),
-        "/a/b/did.json"
-    );
-    assert_eq!(
-        did_web_path("did:web:example.com").unwrap(),
-        "/.well-known/did.json"
-    );
-    assert!(did_web_path("did:key:z6Mk").is_err());
-    assert!(did_web_path("did:web:").is_err());
-}
-
-#[test]
-fn the_own_did_document_authorizes_its_key_for_capability_invocation() {
-    let identity = Identity::generate("did:web:cp.example".to_string());
-    let doc = identity.did_document();
-    assert_eq!(doc["id"], "did:web:cp.example");
-    assert_eq!(doc["capabilityInvocation"][0], identity.key_id());
-    assert_eq!(doc["verificationMethod"][0]["id"], identity.key_id());
-    assert!(identity.key_id().starts_with("did:web:cp.example#"));
-}
-
-#[test]
-fn a_minted_token_is_a_self_issued_id_token_signed_by_the_own_key() {
-    let identity = Identity::generate("did:web:cp.example".to_string());
-    let token = identity.mint_self_issued_token("did:web:consumer.example", Some("nested"));
-    let (_, header, payload) = decode_jws_unverified(&token).unwrap();
-    assert_eq!(header["kid"], identity.key_id());
-    assert_eq!(header["alg"], "ES256");
-    dcp_core::verify_jws_signature(&token, &identity.verifying_key()).unwrap();
-    assert_eq!(payload["iss"], "did:web:cp.example");
-    assert_eq!(payload["sub"], "did:web:cp.example");
-    assert_eq!(payload["aud"], "did:web:consumer.example");
-    assert_eq!(payload["token"], "nested");
-    assert!(payload["exp"].as_u64().unwrap() > now_secs());
-    assert!(payload["jti"].is_string());
-
-    let bare = identity.mint_self_issued_token("did:web:consumer.example", None);
-    let (_, _, payload) = decode_jws_unverified(&bare).unwrap();
-    assert!(payload.get("token").is_none());
-}
-
-#[test]
-fn the_signing_key_loads_from_a_pem_or_jwk_file() {
-    use p256::pkcs8::EncodePrivateKey;
-    let generated = DcpKeyPair::generate("did:web:x".to_string());
-    let secret = p256::SecretKey::from_bytes((&generated.signing_key_bytes).into()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-
-    let pem_path = dir.path().join("key.pem");
-    let pem = secret.to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap();
-    std::fs::write(&pem_path, pem.as_bytes()).unwrap();
-    let from_pem = Identity::from_key_file("did:web:cp.example".to_string(), &pem_path).unwrap();
-
-    let sec1_path = dir.path().join("key.sec1.pem");
-    let sec1 = secret.to_sec1_pem(p256::pkcs8::LineEnding::LF).unwrap();
-    std::fs::write(&sec1_path, sec1.as_bytes()).unwrap();
-    let from_sec1 = Identity::from_key_file("did:web:cp.example".to_string(), &sec1_path).unwrap();
-
-    let jwk_path = dir.path().join("key.jwk");
-    let public = p256::ecdsa::VerifyingKey::from(&p256::ecdsa::SigningKey::from(&secret));
-    let point = public.to_encoded_point(false);
-    let jwk = json!({
-        "kty": "EC",
-        "crv": "P-256",
-        "d": b64_encode(secret.to_bytes()),
-        "x": b64_encode(point.x().unwrap()),
-        "y": b64_encode(point.y().unwrap()),
-    });
-    std::fs::write(&jwk_path, jwk.to_string()).unwrap();
-    let from_jwk = Identity::from_key_file("did:web:cp.example".to_string(), &jwk_path).unwrap();
-
-    for identity in [&from_pem, &from_sec1, &from_jwk] {
-        assert_eq!(identity.verifying_key(), public);
-    }
-
-    // A JWK whose public half does not match its private half is refused.
-    let mut wrong = jwk.clone();
-    wrong["x"] = json!(b64_encode([1u8; 32]));
-    std::fs::write(&jwk_path, wrong.to_string()).unwrap();
-    assert!(Identity::from_key_file("did:web:cp.example".to_string(), &jwk_path).is_err());
-
-    std::fs::write(&jwk_path, "garbage").unwrap();
-    assert!(Identity::from_key_file("did:web:cp.example".to_string(), &jwk_path).is_err());
-    assert!(
-        Identity::from_key_file("did:web:cp.example".to_string(), &dir.path().join("none"))
-            .is_err()
-    );
-}
-
 // ---- configuration ----
+
+fn sts(token_url: &str) -> StsConfig {
+    StsConfig {
+        token_url: token_url.to_string(),
+        client_id: "cp".to_string(),
+        client_secret: "s3cret".to_string(),
+    }
+}
+
+fn config(did: &str) -> DcpConfig {
+    DcpConfig::new(did, sts("https://hub.example/sts/token"))
+}
 
 #[test]
 fn the_configuration_is_checked() {
-    let mut config = DcpConfig::new("did:web:cp.example");
+    let mut config = config("did:web:cp.example");
     assert_eq!(
         config.required_scopes,
         ["org.eclipse.dspace.dcp.vc.type:MembershipCredential:read"]
@@ -181,13 +95,25 @@ fn the_configuration_is_checked() {
     config.required_scopes = vec![];
     assert!(matches!(Dcp::new(config.clone()), Err(DcpError::Config(_))));
 
-    let config = DcpConfig::new("did:key:z6Mk");
-    assert!(matches!(Dcp::new(config), Err(DcpError::Config(_))));
+    assert!(matches!(
+        Dcp::new(self::config("did:key:z6Mk")),
+        Err(DcpError::Config(_))
+    ));
+    let mut nothing_presented = self::config("did:web:cp.example");
+    nothing_presented.presented_scopes = vec![];
+    assert!(Dcp::new(nothing_presented).is_err());
+    for url in ["hub.example/token", "ftp://hub.example/token"] {
+        let config = DcpConfig::new("did:web:cp.example", sts(url));
+        assert!(
+            matches!(Dcp::new(config), Err(DcpError::Config(_))),
+            "{url}"
+        );
+    }
 }
 
 #[test]
 fn trusted_issuer_hosts_are_reachable_but_nothing_else_by_default() {
-    let mut config = DcpConfig::new("did:web:cp.example");
+    let mut config = config("did:web:cp.example");
     config.trusted_issuers = vec!["did:web:issuer.example%3A9000:i".to_string()];
     let dcp = Dcp::new(config).unwrap();
     assert!(
@@ -257,7 +183,7 @@ async fn fixture() -> Fixture {
         .lock()
         .unwrap()
         .push(("consumer".to_string(), consumer.did_document(&[])));
-    let mut config = DcpConfig::new(OWN_DID);
+    let mut config = config(OWN_DID);
     config.allowed_hosts = vec!["127.0.0.1".to_string()];
     config.insecure_http = true;
     Fixture {
@@ -501,4 +427,76 @@ fn credential_claims_are_checked() {
     let mut c = vc("did:web:issuer", "did:web:p", &["X"]);
     c.as_object_mut().unwrap().remove("vc");
     assert!(matches!(check(c), Err(DcpError::InvalidCredential(_))));
+}
+
+// ---- the token service ----
+
+/// A token service that answers `answer`, and the forms it was sent.
+async fn token_service(
+    answer: Value,
+) -> (
+    StsConfig,
+    Arc<std::sync::Mutex<Vec<std::collections::HashMap<String, String>>>>,
+) {
+    let forms = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/sts/token", listener.local_addr().unwrap());
+    let seen = forms.clone();
+    let router = axum::Router::new().route(
+        "/sts/token",
+        axum::routing::post(move |axum::Form(form)| async move {
+            seen.lock().unwrap().push(form);
+            axum::Json(answer)
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (sts(&url), forms)
+}
+
+fn token_of(did: &str) -> Value {
+    let key = DcpKeyPair::generate(did.to_string());
+    let token = sign_jws(&json!({"iss": did}), &key.signing_key(), &key.own_key_id);
+    json!({"access_token": token, "expires_in": 300})
+}
+
+/// The form is the one EDC's control plane sends.
+#[tokio::test]
+async fn the_token_service_is_asked_for_this_participants_tokens() {
+    let answer = token_of(OWN_DID);
+    let (sts, forms) = token_service(answer.clone()).await;
+    let dcp = Dcp::new(DcpConfig::new(OWN_DID, sts)).unwrap();
+    let to = "did:web:other.example";
+    let token = dcp.message_token(to).await.unwrap();
+    assert_eq!(token, answer["access_token"]);
+    dcp.token(to, Access::Forward("theirs")).await.unwrap();
+
+    let forms = forms.lock().unwrap();
+    for form in forms.iter() {
+        assert_eq!(form["grant_type"], "client_credentials");
+        assert_eq!(form["client_id"], "cp");
+        assert_eq!(form["client_secret"], "s3cret");
+        assert_eq!(form["audience"], to);
+    }
+    let scope = "org.eclipse.dspace.dcp.vc.type:MembershipCredential:read";
+    assert_eq!(forms[0]["bearer_access_scope"], scope);
+    assert_eq!(forms[0].get("token"), None);
+    assert_eq!(forms[1]["token"], "theirs");
+    assert_eq!(forms[1].get("bearer_access_scope"), None);
+}
+
+#[tokio::test]
+async fn an_unusable_answer_of_the_token_service_is_an_error() {
+    for answer in [
+        json!({}),
+        json!({"access_token": "not a token"}),
+        token_of("did:web:somebody-else.example"),
+    ] {
+        let (sts, _) = token_service(answer).await;
+        let dcp = Dcp::new(DcpConfig::new(OWN_DID, sts)).unwrap();
+        let refused = dcp.message_token("did:web:other.example").await;
+        assert!(matches!(refused, Err(DcpError::TokenService(_))));
+    }
+    let dcp = Dcp::new(DcpConfig::new(OWN_DID, sts("http://127.0.0.1:9/"))).unwrap();
+    let refused = dcp.message_token("did:web:other.example").await;
+    assert!(matches!(refused, Err(DcpError::TokenService(_))));
 }

@@ -437,7 +437,7 @@ pub async fn negotiation_event(
 /// so dropping the app releases the store at once; the task then stops at
 /// its next store access.
 pub async fn agree(state: Weak<AppState>, provider_pid: String) {
-    let Some(assigner) = state.upgrade().map(|s| s.config.agent_id.clone()) else {
+    let Some(assigner) = state.upgrade().map(|s| s.settings.agent_id.clone()) else {
         return;
     };
     let pid = provider_pid.clone();

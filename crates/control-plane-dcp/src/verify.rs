@@ -9,7 +9,7 @@ use dcp_core::{
 };
 use serde_json::{Value, json};
 
-use crate::{Dcp, DcpError};
+use crate::{Access, Dcp, DcpError};
 
 /// How far ahead of this clock an `nbf`/`iat` may be (clock skew).
 const LEEWAY_SECS: u64 = 30;
@@ -294,8 +294,8 @@ impl Dcp {
             .map_err(|e| DcpError::OutboundDestinationNotAllowed(e.to_string()))?;
 
         let bearer = self
-            .identity
-            .mint_self_issued_token(participant, Some(access_token));
+            .token(participant, Access::Forward(access_token))
+            .await?;
         let query = json!({
             "@context": [DCP_CONTEXT],
             "type": "PresentationQueryMessage",
