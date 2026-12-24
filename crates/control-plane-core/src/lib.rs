@@ -22,6 +22,7 @@
 pub mod catalog;
 pub mod common;
 pub mod negotiation;
+pub mod signaling;
 pub mod transfer;
 
 pub use common::{

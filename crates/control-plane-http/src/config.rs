@@ -1,6 +1,7 @@
 //! Process configuration, read from environment variables with sane
 //! defaults so the binary runs unconfigured out of the box.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use control_plane_dcp::{DEFAULT_REQUIRED_SCOPE, DcpConfig};
@@ -37,6 +38,34 @@ pub struct Config {
     /// participant. The Docker DSP TCK runs this way, since it cannot mint
     /// DCP tokens.
     pub dcp: Option<DcpConfig>,
+    /// Data Plane Signaling. `None`: transfers have no data plane, and
+    /// nothing listens for one.
+    pub signaling: Option<SignalingConfig>,
+}
+
+/// Data Plane Signaling (see `signaling`).
+#[derive(Clone)]
+pub struct SignalingConfig {
+    /// Where the signaling API for data planes listens, apart from the DSP
+    /// endpoints other participants reach.
+    pub bind: SocketAddr,
+    /// The bearer token data planes must present on it.
+    pub token: String,
+    /// `dataspaceContext` in the messages to data planes.
+    pub dataspace_context: String,
+    /// Accept data planes whose signaling endpoint is plain `http`.
+    pub insecure_http: bool,
+}
+
+impl std::fmt::Debug for SignalingConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignalingConfig")
+            .field("bind", &self.bind)
+            .field("token", &"***")
+            .field("dataspace_context", &self.dataspace_context)
+            .field("insecure_http", &self.insecure_http)
+            .finish()
+    }
 }
 
 impl Default for Config {
@@ -48,13 +77,15 @@ impl Default for Config {
             dsp_path: "/dsp/2025-1".to_string(),
             store_path: None,
             dcp: None,
+            signaling: None,
         }
     }
 }
 
 impl Config {
-    /// Reads `PORT`, `AGENT_ID`, `BASE_URL`, `DSP_PATH`, `GRAPH_STORE_PATH`
-    /// and the `DCP_*` variables ([`dcp_from_lookup`]) from the
+    /// Reads `PORT`, `AGENT_ID`, `BASE_URL`, `DSP_PATH`, `GRAPH_STORE_PATH`,
+    /// the `DCP_*` variables ([`dcp_from_lookup`]) and the `SIGNALING_*`
+    /// ones ([`signaling_from_lookup`]) from the
     /// environment, falling back to [`Config::default`] for anything unset
     /// (an empty `GRAPH_STORE_PATH` counts as unset). An unusable `DCP_*`
     /// value is an error, never a silent fallback to no authentication.
@@ -72,6 +103,7 @@ impl Config {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             dcp: dcp_from_lookup(|name| std::env::var(name).ok())?,
+            signaling: signaling_from_lookup(|name| std::env::var(name).ok())?,
         })
     }
 
@@ -136,21 +168,89 @@ pub fn dcp_from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<O
         None => vec![DEFAULT_REQUIRED_SCOPE.to_string()],
     };
     dcp.allowed_hosts = list("DCP_ALLOWED_HOSTS", &[',']);
-    dcp.insecure_http = match get("DCP_INSECURE_HTTP")
-        .unwrap_or_default()
-        .to_lowercase()
-        .as_str()
-    {
-        "" | "false" | "0" | "no" => false,
-        "true" | "1" | "yes" => true,
-        other => anyhow::bail!("DCP_INSECURE_HTTP must be true or false, not '{other}'"),
-    };
+    dcp.insecure_http = flag("DCP_INSECURE_HTTP", get("DCP_INSECURE_HTTP"))?;
     Ok(Some(dcp))
+}
+
+fn flag(name: &str, value: Option<String>) -> anyhow::Result<bool> {
+    match value.unwrap_or_default().to_lowercase().as_str() {
+        "" | "false" | "0" | "no" => Ok(false),
+        "true" | "1" | "yes" => Ok(true),
+        other => anyhow::bail!("{name} must be true or false, not '{other}'"),
+    }
+}
+
+/// The signaling configuration from `SIGNALING_*` variables:
+///
+/// - `SIGNALING_BIND`: `address:port` to listen on for data planes. Unset
+///   or empty turns signaling off; any other `SIGNALING_*` variable set
+///   without it is an error.
+/// - `SIGNALING_TOKEN`: the bearer token data planes present. Required.
+/// - `SIGNALING_DATASPACE_CONTEXT`: default `default`.
+/// - `SIGNALING_INSECURE_HTTP`: `true` accepts data planes over `http`.
+pub fn signaling_from_lookup(
+    get: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<SignalingConfig>> {
+    const OTHERS: [&str; 3] = [
+        "SIGNALING_TOKEN",
+        "SIGNALING_DATASPACE_CONTEXT",
+        "SIGNALING_INSECURE_HTTP",
+    ];
+    let get = |name: &str| {
+        get(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let Some(bind) = get("SIGNALING_BIND") else {
+        if let Some(name) = OTHERS.iter().find(|n| get(n).is_some()) {
+            anyhow::bail!("{name} is set but SIGNALING_BIND is not: set it to turn signaling on");
+        }
+        return Ok(None);
+    };
+    Ok(Some(SignalingConfig {
+        bind: bind
+            .parse()
+            .map_err(|e| anyhow::anyhow!("SIGNALING_BIND '{bind}': {e}"))?,
+        token: get("SIGNALING_TOKEN").ok_or_else(|| {
+            anyhow::anyhow!(
+                "SIGNALING_BIND needs SIGNALING_TOKEN: a registered data plane receives data flows"
+            )
+        })?,
+        dataspace_context: get("SIGNALING_DATASPACE_CONTEXT")
+            .unwrap_or_else(|| "default".to_string()),
+        insecure_http: flag("SIGNALING_INSECURE_HTTP", get("SIGNALING_INSECURE_HTTP"))?,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn signaling(vars: &[(&str, &str)]) -> anyhow::Result<Option<SignalingConfig>> {
+        signaling_from_lookup(|name| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn signaling_is_off_by_default_and_needs_a_token() {
+        assert!(signaling(&[]).unwrap().is_none());
+        assert!(signaling(&[("SIGNALING_BIND", "127.0.0.1:8081")]).is_err());
+        assert!(signaling(&[("SIGNALING_TOKEN", "t")]).is_err());
+        assert!(signaling(&[("SIGNALING_BIND", "nowhere"), ("SIGNALING_TOKEN", "t")]).is_err());
+        let config = signaling(&[
+            ("SIGNALING_BIND", "127.0.0.1:8081"),
+            ("SIGNALING_TOKEN", "s3cret"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.bind.port(), 8081);
+        assert_eq!(config.dataspace_context, "default");
+        assert!(!config.insecure_http);
+        assert!(!format!("{config:?}").contains("s3cret"));
+    }
 
     fn lookup(vars: &[(&str, &str)]) -> anyhow::Result<Option<DcpConfig>> {
         let vars: Vec<(String, String)> = vars

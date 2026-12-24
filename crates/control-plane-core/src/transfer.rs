@@ -69,6 +69,28 @@ pub enum TransferError {
     NotFound(String),
 }
 
+/// How far this connector is with the data flow behind a transfer: what it
+/// still owes the data plane or the consumer. Not the data plane's own state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FlowProgress {
+    /// The start signal is being sent; the data plane may have the flow.
+    Starting,
+    /// The data plane has the flow; the consumer has not been told yet.
+    Accepted,
+    /// The consumer has its `TransferStartMessage`.
+    Open,
+    /// The data plane has ended the flow, or never had it.
+    Closed,
+}
+
+/// The data flow behind a transfer, and the data plane that runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataFlow {
+    pub data_plane_id: String,
+    pub progress: FlowProgress,
+}
+
 /// Server-side record of one Transfer Process.
 #[derive(Debug, Clone)]
 pub struct TransferProcess {
@@ -82,6 +104,10 @@ pub struct TransferProcess {
     /// later messages on it are accepted. `None` when the request was not
     /// authenticated (DCP off).
     pub participant_id: Option<String>,
+    /// Where the consumer takes this provider's messages.
+    pub callback_address: Option<String>,
+    /// `None` when no data plane is signaled (signaling off).
+    pub data_flow: Option<DataFlow>,
 }
 
 impl TransferProcess {
@@ -98,7 +124,20 @@ impl TransferProcess {
             agreement_id: agreement_id.into(),
             format: format.into(),
             participant_id: None,
+            callback_address: None,
+            data_flow: None,
         }
+    }
+
+    /// Sets how far the data flow is, if there is one.
+    pub fn set_progress(&mut self, progress: FlowProgress) {
+        if let Some(flow) = &mut self.data_flow {
+            flow.progress = progress;
+        }
+    }
+
+    pub fn progress(&self) -> Option<FlowProgress> {
+        self.data_flow.as_ref().map(|f| f.progress)
     }
 
     pub fn transition(&mut self, to: TransferState) -> Result<(), TransferError> {
@@ -130,7 +169,11 @@ fn transfer_process_ack_type() -> String {
 /// The `ACK - Transfer Process` wire type.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferProcessAck {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "transfer_process_ack_type")]
     pub type_: String,
@@ -148,7 +191,11 @@ fn transfer_request_type() -> String {
 /// Sent by a Consumer to initiate a Transfer Process.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferRequestMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "transfer_request_type")]
     pub type_: String,
@@ -171,7 +218,11 @@ fn transfer_start_type() -> String {
 /// suspended pull transfer) to indicate the transfer has been (re)started.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferStartMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "transfer_start_type")]
     pub type_: String,
@@ -190,7 +241,11 @@ fn transfer_suspension_type() -> String {
 /// Sent by either party to temporarily suspend a Transfer Process.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferSuspensionMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "transfer_suspension_type")]
     pub type_: String,
@@ -211,7 +266,11 @@ fn transfer_completion_type() -> String {
 /// Sent by either party when the data transfer has completed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferCompletionMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "transfer_completion_type")]
     pub type_: String,
@@ -228,7 +287,11 @@ fn transfer_termination_type() -> String {
 /// Sent by either party to terminate a Transfer Process.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferTerminationMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "transfer_termination_type")]
     pub type_: String,
@@ -249,7 +312,11 @@ fn transfer_error_type() -> String {
 /// Returned to indicate an error; does not cause a state transition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferErrorMessage {
-    #[serde(rename = "@context", default = "dsp_context")]
+    #[serde(
+        rename = "@context",
+        default = "dsp_context",
+        deserialize_with = "crate::common::one_or_many"
+    )]
     pub context: Vec<String>,
     #[serde(rename = "@type", default = "transfer_error_type")]
     pub type_: String,

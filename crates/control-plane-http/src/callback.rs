@@ -3,7 +3,9 @@
 //! "Consumer Callback Path Bindings": the Agreement to
 //! `{callback}/negotiations/:consumerPid/agreement`, the `FINALIZED`
 //! event to `{callback}/negotiations/:consumerPid/events` and its own
-//! termination to `{callback}/negotiations/:consumerPid/termination`.
+//! termination to `{callback}/negotiations/:consumerPid/termination`; and
+//! the transfer messages of [`crate::flow`], to
+//! `{callback}/transfers/:consumerPid/…`.
 //!
 //! The callback address comes from the Consumer's own request, so this
 //! client never follows redirects and gives up after [`TIMEOUT`]. With DCP
@@ -23,6 +25,7 @@ use control_plane_core::negotiation::{
     ContractAgreementMessage, ContractNegotiationEventMessage,
     ContractNegotiationTerminationMessage, NegotiationEventType,
 };
+use control_plane_core::transfer::TransferProcess;
 
 /// How long one callback may take before this Provider gives up on it.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -145,6 +148,28 @@ impl Callbacks {
         .await
     }
 
+    /// Sends `message` about `transfer` to
+    /// `{callback}/transfers/:consumerPid/{last}`.
+    pub async fn send_transfer(
+        &self,
+        transfer: &TransferProcess,
+        last: &str,
+        message: &impl serde::Serialize,
+    ) -> Result<(), CallbackError> {
+        let callback = transfer
+            .callback_address
+            .as_deref()
+            .ok_or_else(|| CallbackError::Unusable("no callbackAddress".to_string()))?;
+        check(callback, &transfer.consumer_pid).map_err(CallbackError::Unusable)?;
+        let url = format!(
+            "{}/transfers/{}/{last}",
+            callback.trim_end_matches('/'),
+            segment(&transfer.consumer_pid)
+        );
+        self.post(transfer.participant_id.as_deref(), &url, message)
+            .await
+    }
+
     async fn post(
         &self,
         participant: Option<&str>,
@@ -175,7 +200,8 @@ fn url(callback: &str, consumer_pid: &str, last: &str) -> String {
     )
 }
 
-fn segment(value: &str) -> String {
+/// `value` percent-encoded as one path segment.
+pub(crate) fn segment(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b':' | b'@') {

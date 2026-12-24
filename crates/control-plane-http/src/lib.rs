@@ -11,8 +11,10 @@ pub mod auth;
 pub mod callback;
 pub mod catalog;
 pub mod config;
+pub mod flow;
 pub mod metadata;
 pub mod negotiation;
+pub mod signaling;
 pub mod state;
 pub mod transfer;
 
@@ -38,6 +40,8 @@ pub const MAX_BODY_BYTES: usize = 256 * 1024;
 pub struct App {
     pub listener: tokio::net::TcpListener,
     pub router: Router,
+    /// The Data Plane Signaling API and its own listener, when it is on.
+    pub signaling: Option<(tokio::net::TcpListener, Router)>,
     /// The store the router serves. A persistent store holds RocksDB's
     /// exclusive lock, so no other process can open it while the server
     /// runs: in-process code (a Contreforts `ControlPlaneConnector` in
@@ -80,6 +84,21 @@ pub async fn build_with_listener(
     // one skipped) before serving, so work left undone by the last run is
     // picked up; only negotiations with such work spawn a task.
     negotiation::resume(&state).await;
+    flow::resume(&state).await;
+
+    let signaling = match &config.signaling {
+        Some(signaling) => {
+            let listener = tokio::net::TcpListener::bind(signaling.bind).await?;
+            tracing::info!(addr = %listener.local_addr()?, path = signaling::BASE_PATH, "Data Plane Signaling on");
+            if state.dcp.is_none() {
+                tracing::warn!(
+                    "signaling is on without DCP: anyone who knows a finalized agreement id gets access to its data"
+                );
+            }
+            Some((listener, signaling::router(state.clone())))
+        }
+        None => None,
+    };
 
     let graph = state.graph.clone();
     let dsp_routes = Router::new()
@@ -175,15 +194,24 @@ pub async fn build_with_listener(
     Ok(App {
         listener,
         router,
+        signaling,
         graph,
     })
 }
 
-/// Runs the router against its already-bound listener until either it
-/// exits (an error) or the process receives ctrl-c.
+/// Runs the router (and the signaling API's, when it is on) against its
+/// already-bound listener until one exits (an error) or the process
+/// receives ctrl-c.
 pub async fn serve(app: App) -> anyhow::Result<()> {
+    let signaling = async {
+        match app.signaling {
+            Some((listener, router)) => axum::serve(listener, router).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         result = axum::serve(app.listener, app.router) => result?,
+        result = signaling => result?,
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
     }
     Ok(())

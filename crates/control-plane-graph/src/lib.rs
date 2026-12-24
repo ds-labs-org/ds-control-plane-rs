@@ -7,12 +7,14 @@
 //! See `../../ARCHITECTURE.md`, "Contreforts: settings and runtime
 //! persistence".
 
+mod data_planes;
 mod policy;
 mod runtime;
 mod settings;
 mod store;
 pub mod vocab;
 
+pub use data_planes::{DataPlane, Deletion};
 pub use runtime::{MAX_NEGOTIATIONS, MAX_TRANSFERS, Record};
 pub use settings::ConnectorSettings;
 pub use store::{ControlPlaneGraph, GraphError};

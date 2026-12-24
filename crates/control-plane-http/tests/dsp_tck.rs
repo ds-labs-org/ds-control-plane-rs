@@ -197,6 +197,7 @@ async fn dsp_tck_matches_documented_bootstrap_scope() {
         store_path: None,
         // The TCK cannot mint DCP tokens: it runs with authentication off.
         dcp: None,
+        signaling: None,
     };
 
     let app = control_plane_http::build(config)

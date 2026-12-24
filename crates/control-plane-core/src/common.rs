@@ -11,6 +11,24 @@ use serde::{Deserialize, Serialize};
 /// `catalog/example/catalog-request-message.json`).
 pub const DSP_CONTEXT_URL: &str = "https://w3id.org/dspace/2025/1/context.jsonld";
 
+/// Reads a `@context` that is a single string as an array of one: JSON-LD
+/// has them mean the same, and some peers send the string.
+pub(crate) fn one_or_many<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(context) => vec![context],
+        OneOrMany::Many(contexts) => contexts,
+    })
+}
+
 /// Default value for every message's `@context` field.
 pub fn dsp_context() -> Vec<String> {
     vec![DSP_CONTEXT_URL.to_string()]
@@ -135,5 +153,25 @@ impl DataAddress {
             .iter()
             .find(|p| p.name == name)
             .map(|p| p.value.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_context_is_a_string_or_an_array_and_always_written_as_an_array() {
+        let context = "https://w3id.org/dspace/2025/1/context.jsonld";
+        for given in [serde_json::json!(context), serde_json::json!([context])] {
+            let message: crate::transfer::TransferStartMessage =
+                serde_json::from_value(serde_json::json!({
+                    "@context": given,
+                    "@type": "TransferStartMessage",
+                    "providerPid": "p",
+                    "consumerPid": "c"
+                }))
+                .unwrap();
+            let written = serde_json::to_value(&message).unwrap();
+            assert_eq!(written["@context"], serde_json::json!([context]));
+        }
     }
 }
