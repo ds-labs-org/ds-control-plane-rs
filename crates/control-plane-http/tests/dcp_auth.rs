@@ -1343,26 +1343,32 @@ impl Drop for RealHub {
 
 impl RealHub {
     async fn start(issuer: &Issuer) -> Self {
+        let trust = ["--trusted-issuer-did", issuer.did()];
+        Self::start_as("credential-service", &trust).await
+    }
+
+    /// A hub in `mode`, which is also the last part of its DID.
+    async fn start_as(mode: &str, options: &[&str]) -> Self {
         let program = std::env::var("IDENTITY_HUB")
             .expect("IDENTITY_HUB must be the path of ds-identity-hub-rs' identity-hub");
         // The port is part of the DID, so it has to be known beforehand.
         let (listener, addr) = listen().await;
         drop(listener);
         let process = std::process::Command::new(program)
-            .args(["credential-service", "--sts-client-id", "cp"])
+            .args([mode, "--sts-client-id", "cp"])
             .args(["--bind", &addr.to_string()])
             .args(["--did-host", &addr.to_string()])
-            .args(["--trusted-issuer-did", issuer.did()])
+            .args(options)
             .env("IDENTITY_HUB_STS_CLIENT_SECRET", STS_SECRET)
             .spawn()
             .unwrap();
         let hub = Self {
             process,
             base: format!("http://{addr}"),
-            did: did_at(addr, "credential-service"),
+            did: did_at(addr, mode),
         };
         for _ in 0..200 {
-            let url = format!("{}/credential-service/did.json", hub.base);
+            let url = format!("{}/{mode}/did.json", hub.base);
             if let Ok(answer) = reqwest::get(url).await {
                 assert_eq!(answer.json::<Value>().await.unwrap()["id"], hub.did);
                 return hub;
@@ -1400,10 +1406,27 @@ impl RealHub {
         assert!(answer.status().is_success(), "{}", answer.status());
     }
 
+    /// Takes the credentials `issuer`, a hub too, offers.
+    async fn redeem_from(&self, issuer: &RealHub) {
+        let ask = async |url: String, body: Value| {
+            let request = reqwest::Client::new().post(url).json(&body);
+            let request = request.basic_auth("cp", Some(STS_SECRET));
+            let answer = request.send().await.unwrap();
+            let status = answer.status();
+            let body = answer.text().await.unwrap();
+            assert!(status.is_success(), "{status} {body}");
+            serde_json::from_str::<Value>(&body).unwrap()
+        };
+        let offer = ask(format!("{}/oid4vci/offers", issuer.base), json!({})).await;
+        let offer = json!({"offer": offer["offer_uri"]});
+        ask(format!("{}/oid4vci/wallet/offers", self.base), offer).await;
+    }
+
     /// A control plane of this hub's participant.
-    async fn control_plane(&self, issuer: &Issuer) -> ControlPlane {
-        let mut cp = ControlPlane::start_with(&[issuer], |config| {
+    async fn control_plane(&self, issuer: &str) -> ControlPlane {
+        let mut cp = ControlPlane::start_with(&[], |config| {
             let dcp = config.dcp.as_mut().unwrap();
+            dcp.trusted_issuers = [issuer.to_string()].into();
             dcp.did = self.did.clone();
             dcp.sts.token_url = format!("{}/sts/token", self.base);
             dcp.sts.client_id = "cp".to_string();
@@ -1429,8 +1452,8 @@ impl RealHub {
 async fn two_control_planes_negotiate_with_real_hubs() {
     let issuer = Issuer::start().await;
     let (ours, theirs) = (RealHub::start(&issuer).await, RealHub::start(&issuer).await);
-    let consumer = ours.control_plane(&issuer).await;
-    let provider = theirs.control_plane(&issuer).await;
+    let consumer = ours.control_plane(issuer.did()).await;
+    let provider = theirs.control_plane(issuer.did()).await;
     negotiate(&provider, &consumer, async || ours.receive(&issuer).await).await;
 }
 
@@ -1451,7 +1474,7 @@ impl Drop for Edc {
 }
 
 impl Edc {
-    async fn start(hub: &RealHub, issuer: &Issuer) -> Self {
+    async fn start(hub: &RealHub, issuer: &str) -> Self {
         let launcher = std::env::var("EDC_DCP_CONNECTOR")
             .expect("EDC_DCP_CONNECTOR must be the launcher built in edc-dcp-connector");
         let mut listeners = Vec::new();
@@ -1485,7 +1508,7 @@ impl Edc {
                 "edc.iam.sts.oauth.client.secret.alias",
                 "sts-secret".to_string(),
             ),
-            ("edc.iam.trustedissuer.test.id", issuer.did().to_string()),
+            ("edc.iam.trustedissuer.test.id", issuer.to_string()),
             ("edc.iam.dcp.scopes.membership.id", "membership".to_string()),
             ("edc.iam.dcp.scopes.membership.type", "DEFAULT".to_string()),
             ("edc.iam.dcp.scopes.membership.value", scope),
@@ -1566,7 +1589,8 @@ impl Edc {
     }
 }
 
-/// With EDC 1.0.0, DCP on on both sides, a real hub for each:
+/// With EDC 1.0.0, DCP on on both sides, a real hub for each and a third as
+/// the issuer of their credentials:
 ///
 /// ```sh
 /// (cd crates/control-plane-http/tests/edc-dcp-connector && gradle installDist)
@@ -1577,10 +1601,12 @@ impl Edc {
 #[tokio::test]
 #[ignore = "needs EDC 1.0.0 and ds-identity-hub-rs; see this test's doc"]
 async fn edc_and_this_control_plane_negotiate_with_dcp() {
-    let issuer = Issuer::start().await;
-    let (our_hub, edc_hub) = (RealHub::start(&issuer).await, RealHub::start(&issuer).await);
-    let us = our_hub.control_plane(&issuer).await;
-    let edc = Edc::start(&edc_hub, &issuer).await;
+    let issuer = RealHub::start_as("issuer-service", &[]).await;
+    let trust = ["--trusted-issuer-did", &issuer.did];
+    let our_hub = RealHub::start_as("credential-service", &trust).await;
+    let edc_hub = RealHub::start_as("credential-service", &trust).await;
+    let us = our_hub.control_plane(&issuer.did).await;
+    let edc = Edc::start(&edc_hub, &issuer.did).await;
     edc.offer_an_asset().await;
 
     // Without credentials, neither lets the other in.
@@ -1594,8 +1620,8 @@ async fn edc_and_this_control_plane_negotiate_with_dcp() {
     });
     let (status, body) = edc.ask("/catalog/request", Some(ours.clone())).await;
     assert!(!status.is_success(), "{body}");
-    our_hub.receive(&issuer).await;
-    edc_hub.receive(&issuer).await;
+    our_hub.redeem_from(&issuer).await;
+    edc_hub.redeem_from(&issuer).await;
 
     // We are the consumer.
     let (status, catalog) = manage(&us, "POST", "/catalog", whom.clone()).await;
