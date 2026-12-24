@@ -641,6 +641,97 @@ async fn a_message_the_provider_can_not_process_yet_is_sent_again() {
     consumer.wait(&path, "ACCEPTED").await;
 }
 
+/// EDC reads the negotiation in the answer to its offer; without one it
+/// takes the offer for undelivered.
+#[tokio::test]
+async fn an_offer_is_answered_with_the_negotiation() {
+    let provider = Peer::start().await;
+    let consumer = Connector::start("consumer").await;
+    let path = consumer
+        .negotiate(&format!("{}/dsp", provider.base), json!({}))
+        .await;
+    provider.wait_for("/negotiations/request").await;
+    let counter = message(
+        "ContractOfferMessage",
+        &path,
+        json!({"offer": offer("read")}),
+    );
+    let url = format!("{}/callback{path}/offers", consumer.dsp);
+    let answer = consumer.http.post(url).json(&counter).send().await.unwrap();
+    assert_eq!(answer.status().as_u16(), 200);
+    let answer: Value = answer.json().await.expect("a JSON body");
+    assert_eq!(answer["@type"], "ContractNegotiation");
+    assert_eq!(answer["state"], "OFFERED");
+    assert_eq!(answer["consumerPid"], pid(&path));
+    assert_eq!(answer["providerPid"], "urn:uuid:p1");
+}
+
+/// The answer to a message can get lost, and the provider then sends it
+/// again.
+#[tokio::test]
+async fn a_message_sent_twice_is_not_an_error() {
+    async fn twice(consumer: &Connector, to: &str, body: Value) {
+        for time in ["first", "second"] {
+            let status = consumer.called_back(to, body.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{to}, {time} time");
+        }
+    }
+    let provider = Peer::start().await;
+    let consumer = Connector::start("consumer").await;
+    let path = consumer
+        .negotiate(&format!("{}/dsp", provider.base), json!({}))
+        .await;
+    provider.wait_for("/negotiations/request").await;
+    let offers = format!("{path}/offers");
+    let counter = message(
+        "ContractOfferMessage",
+        &path,
+        json!({"offer": offer("read")}),
+    );
+    twice(&consumer, &offers, counter.clone()).await;
+    let accept = format!("{path}/accept");
+    let (status, _) = consumer.ask(Method::POST, &accept, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    // Again once accepted; another offer is refused by then.
+    twice(&consumer, &offers, counter).await;
+    let other = message(
+        "ContractOfferMessage",
+        &path,
+        json!({"offer": offer("use")}),
+    );
+    let status = consumer.called_back(&offers, other).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    consumer.wait(&path, "ACCEPTED").await;
+
+    let (consumer, _provider) = with_agreement(false).await;
+    let negotiations = consumer
+        .ask(Method::GET, "/negotiations", Value::Null)
+        .await
+        .1;
+    let id = negotiations[0]["id"].as_str().unwrap();
+    let path = format!("/negotiations/{id}");
+    twice(&consumer, &format!("{path}/events"), finalized(&path)).await;
+
+    let agreement = negotiations[0]["agreement"]["@id"].as_str().unwrap();
+    let path = consumer.transfer(agreement).await;
+    let start = message(
+        "TransferStartMessage",
+        &path,
+        json!({"dataAddress": address("access-1")}),
+    );
+    twice(&consumer, &format!("{path}/start"), start).await;
+    let suspend = message("TransferSuspensionMessage", &path, json!({}));
+    twice(&consumer, &format!("{path}/suspension"), suspend).await;
+    let start = message(
+        "TransferStartMessage",
+        &path,
+        json!({"dataAddress": address("access-2")}),
+    );
+    twice(&consumer, &format!("{path}/start"), start).await;
+    let complete = message("TransferCompletionMessage", &path, json!({}));
+    twice(&consumer, &format!("{path}/completion"), complete).await;
+}
+
 #[tokio::test]
 async fn a_provider_that_does_not_answer_ends_the_negotiation() {
     let consumer = Connector::start("consumer").await;
