@@ -608,6 +608,39 @@ async fn a_command_the_provider_refuses_changes_nothing() {
     consumer.wait(&path, "OFFERED").await;
 }
 
+/// EDC answers 503 to a message that arrives before it has recorded that its
+/// own was delivered: "Cannot process … yet".
+#[tokio::test]
+async fn a_message_the_provider_can_not_process_yet_is_sent_again() {
+    let provider = Peer::start().await;
+    provider.answers("events", 503);
+    let consumer = Connector::start("consumer").await;
+    let path = consumer
+        .negotiate(&format!("{}/dsp", provider.base), json!({}))
+        .await;
+    provider.wait_for("/negotiations/request").await;
+    let counter = message(
+        "ContractOfferMessage",
+        &path,
+        json!({"offer": offer("read")}),
+    );
+    consumer
+        .called_back(&format!("{path}/offers"), counter)
+        .await;
+    let accept = format!("{path}/accept");
+    let ready_later = async {
+        provider.wait_for("/events").await;
+        provider.statuses.lock().unwrap().clear();
+    };
+    let ((status, body), ()) = tokio::join!(
+        consumer.ask(Method::POST, &accept, Value::Null),
+        ready_later
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(provider.count("/events"), 2);
+    consumer.wait(&path, "ACCEPTED").await;
+}
+
 #[tokio::test]
 async fn a_provider_that_does_not_answer_ends_the_negotiation() {
     let consumer = Connector::start("consumer").await;
