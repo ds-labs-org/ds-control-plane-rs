@@ -78,7 +78,10 @@ impl Issuer {
                 "@context": ["https://www.w3.org/2018/credentials/v1"],
                 "type": ["VerifiableCredential", ty],
                 "issuer": self.did(),
-                "credentialSubject": {"id": subject},
+                // EDC refuses a credential without a date, or whose subject
+                // has no claims.
+                "issuanceDate": "2026-12-24T00:00:00Z",
+                "credentialSubject": {"id": subject, "memberOf": "test"},
             }
         });
         sign_jws(&payload, &self.key.signing_key(), &self.key.own_key_id)
@@ -1282,35 +1285,25 @@ async fn an_agreement_for_another_participant_is_refused() {
 /// Reads the catalog of `provider` and negotiates its offer to FINALIZED,
 /// once `join` has made the consumer a member.
 async fn negotiate(provider: &ControlPlane, consumer: &ControlPlane, join: impl AsyncFnOnce()) {
-    let ask = async |method: reqwest::Method, path: &str, body: Value| {
-        let url = format!("{}{path}", consumer.management);
-        let request = consumer.http.request(method, url);
-        let request = request.bearer_auth(MANAGEMENT_TOKEN).json(&body);
-        let answer = request.send().await.unwrap();
-        (
-            answer.status().as_u16(),
-            answer.json::<Value>().await.unwrap(),
-        )
-    };
     let mut request = json!({
         "providerId": provider.did,
         "providerAddress": format!("{}{DSP}", provider.base),
     });
-    let (status, body) = ask(reqwest::Method::POST, "/catalog", request.clone()).await;
+    let (status, body) = manage(consumer, "POST", "/catalog", request.clone()).await;
     assert_eq!(status, 502, "not a member yet: {body}");
 
     join().await;
-    let (status, catalog) = ask(reqwest::Method::POST, "/catalog", request.clone()).await;
+    let (status, catalog) = manage(consumer, "POST", "/catalog", request.clone()).await;
     assert_eq!(status, 200, "{catalog}");
     assert_eq!(catalog["participantId"], provider.did);
 
     request["offer"] = contract_request("", None)["offer"].clone();
-    let (status, body) = ask(reqwest::Method::POST, "/negotiations", request).await;
+    let (status, body) = manage(consumer, "POST", "/negotiations", request).await;
     assert_eq!(status, 201, "{body}");
     let path = format!("/negotiations/{}", body["id"].as_str().unwrap());
     let mut last = Value::Null;
     for _ in 0..200 {
-        last = ask(reqwest::Method::GET, &path, Value::Null).await.1;
+        last = manage(consumer, "GET", &path, Value::Null).await.1;
         if last["state"] == "FINALIZED" {
             break;
         }
@@ -1439,6 +1432,231 @@ async fn two_control_planes_negotiate_with_real_hubs() {
     let consumer = ours.control_plane(&issuer).await;
     let provider = theirs.control_plane(&issuer).await;
     negotiate(&provider, &consumer, async || ours.receive(&issuer).await).await;
+}
+
+/// EDC's released control plane with DCP on, whose participant is `hub`'s.
+struct Edc {
+    process: std::process::Child,
+    did: String,
+    /// Its DSP base URL.
+    dsp: String,
+    management: String,
+}
+
+impl Drop for Edc {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Edc {
+    async fn start(hub: &RealHub, issuer: &Issuer) -> Self {
+        let launcher = std::env::var("EDC_DCP_CONNECTOR")
+            .expect("EDC_DCP_CONNECTOR must be the launcher built in edc-dcp-connector");
+        let mut listeners = Vec::new();
+        for _ in 0..4 {
+            listeners.push(listen().await);
+        }
+        let ports: Vec<u16> = listeners.iter().map(|(_, addr)| addr.port()).collect();
+        drop(listeners);
+        let dsp = format!("http://127.0.0.1:{}/api/dsp", ports[2]);
+        let scope = format!("org.eclipse.dspace.dcp.vc.type:{MEMBERSHIP}:read");
+        let settings = [
+            ("edc.participant.id", hub.did.clone()),
+            ("edc.component.id", "edc-dcp".to_string()),
+            ("edc.hostname", "127.0.0.1".to_string()),
+            ("web.http.port", ports[0].to_string()),
+            ("web.http.path", "/api".to_string()),
+            ("web.http.management.port", ports[1].to_string()),
+            ("web.http.management.path", "/api/management".to_string()),
+            ("web.http.protocol.port", ports[2].to_string()),
+            ("web.http.protocol.path", "/api/dsp".to_string()),
+            ("web.http.control.port", ports[3].to_string()),
+            ("web.http.control.path", "/api/control".to_string()),
+            ("edc.dsp.callback.address", dsp.clone()),
+            ("edc.iam.did.web.use.https", "false".to_string()),
+            (
+                "edc.iam.sts.oauth.token.url",
+                format!("{}/sts/token", hub.base),
+            ),
+            ("edc.iam.sts.oauth.client.id", "cp".to_string()),
+            (
+                "edc.iam.sts.oauth.client.secret.alias",
+                "sts-secret".to_string(),
+            ),
+            ("edc.iam.trustedissuer.test.id", issuer.did().to_string()),
+            ("edc.iam.dcp.scopes.membership.id", "membership".to_string()),
+            ("edc.iam.dcp.scopes.membership.type", "DEFAULT".to_string()),
+            ("edc.iam.dcp.scopes.membership.value", scope),
+        ];
+        let options: Vec<String> = settings
+            .iter()
+            .map(|(key, value)| format!("-D{key}={value}"))
+            .collect();
+        // `exec`s java, so killing it kills the connector.
+        let process = std::process::Command::new(launcher)
+            .arg("--log-level=DEBUG")
+            .env("JAVA_OPTS", options.join(" "))
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("failed to start EDC");
+        let edc = Self {
+            process,
+            did: hub.did.clone(),
+            dsp: format!("{dsp}/2025-1"),
+            management: format!("http://127.0.0.1:{}/api/management/v4", ports[1]),
+        };
+        for port in [ports[1], ports[2]] {
+            for _ in 0..300 {
+                if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let secret = json!({"@type": "Secret", "@id": "sts-secret", "value": STS_SECRET});
+        edc.create("/secrets", secret).await;
+        edc
+    }
+
+    async fn ask(&self, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let url = format!("{}{path}", self.management);
+        let http = reqwest::Client::new();
+        let request = match body {
+            Some(mut body) => {
+                body["@context"] = json!(["https://w3id.org/edc/connector/management/v2"]);
+                http.post(url).json(&body)
+            }
+            None => http.get(url),
+        };
+        let answer = request.send().await.unwrap();
+        let status = answer.status();
+        let body = answer.text().await.unwrap();
+        (status, serde_json::from_str(&body).unwrap_or(json!(body)))
+    }
+
+    async fn create(&self, path: &str, body: Value) -> Value {
+        let (status, answer) = self.ask(path, Some(body)).await;
+        assert!(status.is_success(), "{path}: {status} {answer}");
+        answer
+    }
+
+    /// Offers `asset-1` to every participant it lets in.
+    async fn offer_an_asset(&self) {
+        let asset = json!({
+            "@type": "Asset", "@id": "asset-1", "properties": {"name": "one"},
+            "dataAddress": {"@type": "DataAddress", "type": "HttpData"}
+        });
+        self.create("/assets", asset).await;
+        let policy = json!({
+            "@type": "PolicyDefinition", "@id": "policy-1",
+            "policy": {"@type": "Set", "permission": [{"action": "use"}]}
+        });
+        self.create("/policydefinitions", policy).await;
+        let definition = json!({
+            "@type": "ContractDefinition", "@id": "definition-1",
+            "accessPolicyId": "policy-1", "contractPolicyId": "policy-1",
+            "assetsSelector": []
+        });
+        self.create("/contractdefinitions", definition).await;
+    }
+}
+
+/// With EDC 1.0.0, DCP on on both sides, a real hub for each:
+///
+/// ```sh
+/// (cd crates/control-plane-http/tests/edc-dcp-connector && gradle installDist)
+/// IDENTITY_HUB=<ds-identity-hub-rs>/target/debug/identity-hub \
+/// EDC_DCP_CONNECTOR=$PWD/crates/control-plane-http/tests/edc-dcp-connector/build/install/edc-dcp-connector/bin/edc-dcp-connector \
+///   cargo test -p control-plane-http --test dcp_auth edc -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "needs EDC 1.0.0 and ds-identity-hub-rs; see this test's doc"]
+async fn edc_and_this_control_plane_negotiate_with_dcp() {
+    let issuer = Issuer::start().await;
+    let (our_hub, edc_hub) = (RealHub::start(&issuer).await, RealHub::start(&issuer).await);
+    let us = our_hub.control_plane(&issuer).await;
+    let edc = Edc::start(&edc_hub, &issuer).await;
+    edc.offer_an_asset().await;
+
+    // Without credentials, neither lets the other in.
+    let whom = json!({"providerId": edc.did, "providerAddress": edc.dsp});
+    let (status, body) = manage(&us, "POST", "/catalog", whom.clone()).await;
+    assert_eq!(status, 502, "{body}");
+    let ours = json!({
+        "@type": "CatalogRequest", "counterPartyId": us.did,
+        "counterPartyAddress": format!("{}{DSP}", us.base),
+        "protocol": "dataspace-protocol-http:2025-1"
+    });
+    let (status, body) = edc.ask("/catalog/request", Some(ours.clone())).await;
+    assert!(!status.is_success(), "{body}");
+    our_hub.receive(&issuer).await;
+    edc_hub.receive(&issuer).await;
+
+    // We are the consumer.
+    let (status, catalog) = manage(&us, "POST", "/catalog", whom.clone()).await;
+    assert_eq!(status, 200, "{catalog}");
+    assert_eq!(catalog["participantId"], edc.did, "{catalog}");
+    let dataset = &catalog["dataset"][0];
+    assert_eq!(dataset["@id"], "asset-1", "{catalog}");
+    let mut request = whom;
+    request["offer"] = dataset["hasPolicy"][0].clone();
+    request["offer"]["target"] = dataset["@id"].clone();
+    let (status, body) = manage(&us, "POST", "/negotiations", request).await;
+    assert_eq!(status, 201, "{body}");
+    let path = format!("/negotiations/{}", body["id"].as_str().unwrap());
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = manage(&us, "GET", &path, Value::Null).await.1;
+        if last["state"] == "FINALIZED" || last["state"] == "TERMINATED" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(last["state"], "FINALIZED", "{last}");
+    assert_eq!(last["agreement"]["assigner"], edc.did);
+    assert_eq!(last["agreement"]["assignee"], us.did);
+
+    // EDC is the consumer.
+    let catalog = edc.create("/catalog/request", ours.clone()).await;
+    assert_eq!(catalog["participantId"], us.did, "{catalog}");
+    let offer = contract_request("", None)["offer"].clone();
+    let request = json!({
+        "@type": "ContractRequest", "protocol": ours["protocol"],
+        "counterPartyAddress": ours["counterPartyAddress"],
+        "policy": {
+            "@id": offer["@id"], "@type": "Offer", "assigner": us.did,
+            "target": offer["target"], "permission": offer["permission"]
+        }
+    });
+    let started = edc.create("/contractnegotiations", request).await;
+    let path = format!("/contractnegotiations/{}", started["@id"].as_str().unwrap());
+    for _ in 0..200 {
+        last = edc.ask(&path, None).await.1;
+        if last["state"] == "FINALIZED" || last["state"] == "TERMINATED" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(last["state"], "FINALIZED", "{last}");
+    let granted = us.graph.negotiations().unwrap();
+    let agreement = granted[0].value.agreement.as_ref().unwrap();
+    let agreement = serde_json::to_value(agreement).unwrap();
+    assert_eq!(agreement["assigner"], us.did, "{agreement}");
+    assert_eq!(agreement["assignee"], edc.did, "{agreement}");
+}
+
+/// Asks `cp`'s management API.
+async fn manage(cp: &ControlPlane, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let url = format!("{}{path}", cp.management);
+    let request = cp.http.request(method.parse().unwrap(), url);
+    let request = request.bearer_auth(MANAGEMENT_TOKEN).json(&body);
+    let answer = request.send().await.unwrap();
+    (answer.status().as_u16(), answer.json().await.unwrap())
 }
 
 /// The caller did nothing wrong: a 401 would end its process.
