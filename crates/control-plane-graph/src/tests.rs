@@ -858,3 +858,89 @@ fn eviction_removes_the_participant_too() {
         .count();
     assert_eq!(hits, 0);
 }
+
+#[test]
+fn a_transfer_keeps_its_callback_address_and_data_flow() {
+    use control_plane_core::transfer::{DataFlow, FlowProgress};
+    let g = ControlPlaneGraph::open_in_memory().unwrap();
+    let mut t = TransferProcess::new("urn:uuid:t1", "c", "a", "f");
+    t.callback_address = Some("http://c.example/cb".to_string());
+    for progress in [
+        FlowProgress::Starting,
+        FlowProgress::Accepted,
+        FlowProgress::Open,
+        FlowProgress::Closed,
+    ] {
+        t.data_flow = Some(DataFlow {
+            data_plane_id: "dp".to_string(),
+            progress,
+        });
+        g.put_transfer(&t).unwrap();
+        let back = g.transfer("urn:uuid:t1").unwrap().unwrap();
+        assert_eq!(back.callback_address, t.callback_address);
+        assert_eq!(back.data_flow, t.data_flow);
+    }
+}
+
+#[test]
+fn data_planes_are_replaced_selected_by_profile_and_kept_while_in_use() {
+    use crate::{DataPlane, Deletion};
+    use control_plane_core::transfer::{DataFlow, FlowProgress};
+    let g = ControlPlaneGraph::open_in_memory().unwrap();
+    let plane = |id: &str, endpoint: &str, profiles: &[&str]| DataPlane {
+        id: id.to_string(),
+        endpoint: endpoint.to_string(),
+        profiles: profiles.iter().map(|p| p.to_string()).collect(),
+    };
+    // An id is any string, not an IRI.
+    g.put_data_plane(&plane("my plane/é", "http://old", &["old"]))
+        .unwrap();
+    let updated = plane("my plane/é", "http://new", &["pull", "push"]);
+    g.put_data_plane(&updated).unwrap();
+    assert_eq!(g.data_plane("my plane/é").unwrap(), Some(updated.clone()));
+    assert_eq!(g.data_plane_for("push").unwrap(), Some(updated));
+    assert_eq!(g.data_plane_for("old").unwrap(), None);
+
+    let mut t = TransferProcess::new("urn:uuid:t1", "c", "a", "pull");
+    t.data_flow = Some(DataFlow {
+        data_plane_id: "my plane/é".to_string(),
+        progress: FlowProgress::Open,
+    });
+    g.put_transfer(&t).unwrap();
+    assert_eq!(g.delete_data_plane("my plane/é").unwrap(), Deletion::InUse);
+    t.set_progress(FlowProgress::Closed);
+    g.put_transfer(&t).unwrap();
+    assert_eq!(
+        g.delete_data_plane("my plane/é").unwrap(),
+        Deletion::Deleted
+    );
+    assert_eq!(
+        g.delete_data_plane("my plane/é").unwrap(),
+        Deletion::NotFound
+    );
+}
+
+/// Evicting a running flow would leave access nobody can end.
+#[test]
+fn a_transfer_with_a_running_flow_is_evicted_last() {
+    use crate::MAX_TRANSFERS;
+    use control_plane_core::transfer::{DataFlow, FlowProgress};
+    let g = ControlPlaneGraph::open_in_memory().unwrap();
+    let mut running = TransferProcess::new("urn:uuid:running", "c", "a", "f");
+    running.data_flow = Some(DataFlow {
+        data_plane_id: "dp".to_string(),
+        progress: FlowProgress::Open,
+    });
+    g.put_transfer(&running).unwrap();
+    for i in 0..MAX_TRANSFERS {
+        g.put_transfer(&TransferProcess::new(
+            format!("urn:uuid:t{i}"),
+            "c",
+            "a",
+            "f",
+        ))
+        .unwrap();
+    }
+    assert!(g.transfer("urn:uuid:running").unwrap().is_some());
+    assert!(g.transfer("urn:uuid:t0").unwrap().is_none());
+}
