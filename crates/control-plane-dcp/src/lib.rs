@@ -12,7 +12,7 @@
 //! (`aud` the Consumer's DID, the Consumer's access token forwarded as its
 //! `token` claim; every token of its own comes from the participant's token
 //! service, [`StsConfig`]), and verifies the presentation and every credential in
-//! it. [`Dcp::authenticate`] does both with the configured scopes.
+//! it, including that none is revoked. [`Dcp::authenticate`] does both with the configured scopes.
 //!
 //! Every outbound destination is checked against [`OutboundPolicy`] before
 //! the request; issuers are trusted only when configured
@@ -24,6 +24,7 @@
 
 mod jti;
 mod outbound;
+mod status;
 mod sts;
 mod verify;
 
@@ -34,7 +35,7 @@ pub use jti::{DEFAULT_JTI_CAPACITY, SeenJtiCache};
 pub use outbound::{OutboundError, OutboundPolicy, did_web_host};
 pub use sts::{Access, StsConfig};
 pub use verify::{
-    CredentialClaims, VerifiedCredential, VerifiedToken, check_credential_claims,
+    CredentialClaims, DataModel, VerifiedCredential, VerifiedToken, check_credential_claims,
     credential_type_of_scope,
 };
 

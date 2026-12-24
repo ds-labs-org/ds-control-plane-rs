@@ -5,6 +5,7 @@
 //! credential issuers, all through `dcp_core`. The control plane's own
 //! participant has a stand-in hub too, whose token service signs for it.
 
+use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,6 +15,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use control_plane_dcp::{DcpConfig, StsConfig};
 use control_plane_http::config::{Config, ManagementConfig};
 use dcp_core::{
@@ -24,6 +27,7 @@ use serde_json::{Value, json};
 
 const DSP: &str = "/dsp/2025-1";
 const MEMBERSHIP: &str = "MembershipCredential";
+const VC2: &str = "https://www.w3.org/ns/credentials/v2";
 
 fn did_at(addr: SocketAddr, path: &str) -> String {
     did_on("127.0.0.1", addr, path)
@@ -43,6 +47,9 @@ async fn listen() -> (tokio::net::TcpListener, SocketAddr) {
 
 struct Issuer {
     key: DcpKeyPair,
+    list_url: String,
+    /// The bits of its revocation list. Its credentials are all number 9.
+    revoked: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Issuer {
@@ -50,39 +57,67 @@ impl Issuer {
         let (listener, addr) = listen().await;
         let key = DcpKeyPair::generate(did_at(addr, "issuer"));
         let doc = key.did_document(&[]);
-        let router = axum::Router::new().route(
-            "/issuer/did.json",
-            get(move || {
-                let doc = doc.clone();
-                async move { Json(doc) }
-            }),
-        );
+        let revoked = Arc::new(Mutex::new(vec![0u8; 131_072 / 8]));
+        let (did, kid) = (key.own_did.clone(), key.own_key_id.clone());
+        let (bits, signing_key) = (revoked.clone(), key.signing_key().clone());
+        let list = move || {
+            let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+            gzip.write_all(&bits.lock().unwrap()).unwrap();
+            let encoded = URL_SAFE_NO_PAD.encode(gzip.finish().unwrap());
+            let list = json!({
+                "@context": [VC2],
+                "type": ["VerifiableCredential", "BitstringStatusListCredential"],
+                "issuer": did,
+                "credentialSubject": {
+                    "type": "BitstringStatusList",
+                    "statusPurpose": "revocation",
+                    "encodedList": format!("u{encoded}"),
+                },
+            });
+            std::future::ready(sign_jws(&list, &signing_key, &kid))
+        };
+        let router = axum::Router::new()
+            .route(
+                "/issuer/did.json",
+                get(move || {
+                    let doc = doc.clone();
+                    async move { Json(doc) }
+                }),
+            )
+            .route("/issuer/list", get(list));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self { key }
+        Self {
+            key,
+            list_url: format!("http://{addr}/issuer/list"),
+            revoked,
+        }
     }
 
     fn did(&self) -> &str {
         &self.key.own_did
     }
 
-    /// A JWT VC of `ty` for `subject`, shaped like the identity hub's.
+    /// A VC 2.0 credential of `ty` for `subject`, shaped like the identity
+    /// hub's.
     fn issue(&self, subject: &str, ty: &str) -> String {
         let now = now_secs();
         let payload = json!({
-            "iss": self.did(),
-            "sub": subject,
+            "@context": [VC2],
+            "id": format!("urn:uuid:{}", uuid::Uuid::new_v4()),
+            "type": ["VerifiableCredential", ty],
+            "issuer": self.did(),
+            // EDC refuses a credential without a date, or whose subject has no
+            // claims.
+            "validFrom": "2026-12-24T00:00:00Z",
+            "credentialSubject": {"id": subject, "memberOf": "test"},
+            "credentialStatus": {
+                "type": "BitstringStatusListEntry",
+                "statusPurpose": "revocation",
+                "statusListIndex": "9",
+                "statusListCredential": self.list_url,
+            },
             "iat": now,
             "exp": now + 3600,
-            "jti": format!("urn:uuid:{}", uuid::Uuid::new_v4()),
-            "vc": {
-                "@context": ["https://www.w3.org/2018/credentials/v1"],
-                "type": ["VerifiableCredential", ty],
-                "issuer": self.did(),
-                // EDC refuses a credential without a date, or whose subject
-                // has no claims.
-                "issuanceDate": "2026-12-24T00:00:00Z",
-                "credentialSubject": {"id": subject, "memberOf": "test"},
-            }
         });
         sign_jws(&payload, &self.key.signing_key(), &self.key.own_key_id)
     }
@@ -316,15 +351,22 @@ async fn presentation_query(
         .collect();
     c.queries.lock().unwrap().push(query.clone());
     let held = c.credentials.lock().unwrap().clone();
-    let matched: Vec<String> = held
+    let matched: Vec<Value> = held
         .into_iter()
         .filter(|vc| {
             let (_, _, p) = decode_jws_unverified(vc).unwrap();
-            p["vc"]["type"]
+            p["type"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|t| requested.iter().any(|r| t == r.as_str()))
+        })
+        .map(|vc| {
+            json!({
+                "@context": VC2,
+                "id": format!("data:application/vc+jwt,{vc}"),
+                "type": "EnvelopedVerifiableCredential",
+            })
         })
         .collect();
     let now = now_secs();
@@ -333,12 +375,10 @@ async fn presentation_query(
             "iss": c.did(),
             "sub": c.did(),
             "aud": verifier,
-            "vp": {
-                "@context": ["https://www.w3.org/2018/credentials/v1"],
-                "type": ["VerifiablePresentation"],
-                "holder": c.did(),
-                "verifiableCredential": matched,
-            },
+            "@context": [VC2],
+            "type": ["VerifiablePresentation"],
+            "holder": c.did(),
+            "verifiableCredential": matched,
             "iat": now,
             "exp": now + 300,
             "jti": uuid::Uuid::new_v4().to_string(),
@@ -702,6 +742,21 @@ async fn a_credential_from_an_untrusted_issuer_is_401() {
     let cp = ControlPlane::start(&[&trusted]).await;
     let consumer = Consumer::with_credential(&untrusted, MEMBERSHIP).await;
     assert_refused(&cp, &consumer.token(&cp.did)).await;
+}
+
+/// Checked on each request, so a revocation counts from the next one.
+#[tokio::test]
+async fn a_member_whose_credential_is_revoked_is_401() {
+    let issuer = Issuer::start().await;
+    let cp = ControlPlane::start(&[&issuer]).await;
+    let consumer = Consumer::with_credential(&issuer, MEMBERSHIP).await;
+    let ask = async || {
+        let ask = Some(catalog_request());
+        cp.dsp(&consumer, "POST", "/catalog/request", ask).await.0
+    };
+    assert_eq!(ask().await, StatusCode::OK);
+    issuer.revoked.lock().unwrap()[1] = 0b0100_0000;
+    assert_eq!(ask().await, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -1590,7 +1645,7 @@ impl Edc {
 }
 
 /// With EDC 1.0.0, DCP on on both sides, a real hub for each and a third as
-/// the issuer of their credentials:
+/// the issuer of their credentials, of the data model `format` (EDC's name):
 ///
 /// ```sh
 /// (cd crates/control-plane-http/tests/edc-dcp-connector && gradle installDist)
@@ -1598,10 +1653,29 @@ impl Edc {
 /// EDC_DCP_CONNECTOR=$PWD/crates/control-plane-http/tests/edc-dcp-connector/build/install/edc-dcp-connector/bin/edc-dcp-connector \
 ///   cargo test -p control-plane-http --test dcp_auth edc -- --ignored --nocapture
 /// ```
-#[tokio::test]
-#[ignore = "needs EDC 1.0.0 and ds-identity-hub-rs; see this test's doc"]
-async fn edc_and_this_control_plane_negotiate_with_dcp() {
-    let issuer = RealHub::start_as("issuer-service", &[]).await;
+async fn edc_and_this_control_plane_negotiate_with_dcp(format: &str) {
+    // Two EDC connectors starting at once can take each other's ports.
+    static ONE_EDC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_edc = ONE_EDC.lock().await;
+    let config = json!({
+        "attestations": [{
+            "id": "dataspace",
+            "attestationType": "static",
+            "configuration": {"claims": {"name": "test"}},
+        }],
+        "credentialDefinitions": [{
+            "id": "membership",
+            "credentialType": MEMBERSHIP,
+            "format": format,
+            "attestations": ["dataspace"],
+            "mappings": [{"input": "name", "output": "credentialSubject.memberOf"}],
+        }],
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("issuer.json");
+    std::fs::write(&file, config.to_string()).unwrap();
+    let config = ["--issuer-config", file.to_str().unwrap()];
+    let issuer = RealHub::start_as("issuer-service", &config).await;
     let trust = ["--trusted-issuer-did", &issuer.did];
     let our_hub = RealHub::start_as("credential-service", &trust).await;
     let edc_hub = RealHub::start_as("credential-service", &trust).await;
@@ -1674,6 +1748,19 @@ async fn edc_and_this_control_plane_negotiate_with_dcp() {
     let agreement = serde_json::to_value(agreement).unwrap();
     assert_eq!(agreement["assigner"], us.did, "{agreement}");
     assert_eq!(agreement["assignee"], edc.did, "{agreement}");
+}
+
+#[tokio::test]
+#[ignore = "needs EDC 1.0.0 and ds-identity-hub-rs; see edc_and_this_control_plane_negotiate_with_dcp"]
+async fn edc_and_this_control_plane_negotiate_with_vc_2_0() {
+    edc_and_this_control_plane_negotiate_with_dcp("VC2_0_JOSE").await;
+}
+
+#[cfg(feature = "vc11")]
+#[tokio::test]
+#[ignore = "needs EDC 1.0.0 and ds-identity-hub-rs; see edc_and_this_control_plane_negotiate_with_dcp"]
+async fn edc_and_this_control_plane_negotiate_with_vc_1_1() {
+    edc_and_this_control_plane_negotiate_with_dcp("VC1_0_JWT").await;
 }
 
 /// Asks `cp`'s management API.

@@ -489,6 +489,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "contreforts-core",
  "control-plane-contreforts",
@@ -496,6 +497,7 @@ dependencies = [
  "control-plane-dcp",
  "control-plane-graph",
  "ds-dcp-core-rs",
+ "flate2",
  "futures",
  "oxigraph",
  "regex",

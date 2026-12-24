@@ -82,7 +82,7 @@ crates/
                         in memory or persisted with RocksDB.
   control-plane-dcp/    DCP verifier: Self-Issued ID Token checks, the
                         presentation query to the counterparty's
-                        Credential Service and the VP/VC checks, the
+                        Credential Service, the VP/VC and revocation checks, the
                         outbound host allow-list, and the control plane's
                         own did:web identity.
   control-plane-contreforts/
@@ -135,11 +135,17 @@ DCP authentication is configured with:
 | `DCP_PRESENTED_SCOPES` | Which of this participant's own credentials the receiver of its messages may read, in the same form as the required scopes. Default: the required ones. |
 | `DCP_TRUSTED_ISSUERS` | Comma-separated issuer DIDs whose credentials are accepted. Unset or empty trusts nobody, so every request is refused. |
 | `DCP_REQUIRED_SCOPES` | Scopes the counterparty must present credentials for, comma- or space-separated, each `org.eclipse.dspace.dcp.vc.type:<Type>[:<suffix>]`. Default `org.eclipse.dspace.dcp.vc.type:MembershipCredential:read`. |
-| `DCP_ALLOWED_HOSTS` | Comma-separated hosts the verifier may contact to resolve counterparty DIDs and query their Credential Services (the trusted issuers' hosts are added). Unset allows none. |
+| `DCP_ALLOWED_HOSTS` | Comma-separated hosts the verifier may contact to resolve counterparty DIDs and query their Credential Services, and to read revocation lists (the trusted issuers' hosts are added). Unset allows none. |
 | `DCP_INSECURE_HTTP` | `true` resolves `did:web` over `http` and accepts `http` Credential Services. Tests and local setups only. |
 
 `DCP_KEY_FILE` is gone, and startup stops if it is still set: a control
 plane with a key and a DID of its own has no credentials to show.
+
+Credentials of VC Data Model 2.0 and 1.1 are accepted, unless revoked: the
+control plane reads the list each credential names, and refuses it if it can't.
+A list on another host than its issuer's needs that host in
+`DCP_ALLOWED_HOSTS`. VC 1.1 is legacy, behind the `vc11` Cargo feature, on by
+default; build with `-p control-plane-http --no-default-features` to refuse it.
 
 Setting any other `DCP_*` variable without `DCP_DID`, or an unusable
 value, stops startup rather than silently running unauthenticated.

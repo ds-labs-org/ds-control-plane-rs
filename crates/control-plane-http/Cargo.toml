@@ -37,6 +37,8 @@ reqwest = { workspace = true }
 # tests/dcp_auth.rs plays the Consumer, its Credential Service and the
 # issuers with the same DCP primitives the verifier uses.
 ds-dcp-core-rs = { workspace = true }
+base64 = { workspace = true }
+flate2 = { workspace = true }
 tempfile = "3"
 # tests/connector.rs drives the Contreforts connector over the running
 # app's own graph.
