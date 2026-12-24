@@ -686,18 +686,19 @@ async fn a_message_sent_twice_is_not_an_error() {
     let counter = message(
         "ContractOfferMessage",
         &path,
-        json!({"offer": offer("read")}),
+        json!({"@id": "urn:uuid:m1", "offer": offer("read")}),
     );
     twice(&consumer, &offers, counter.clone()).await;
     let accept = format!("{path}/accept");
     let (status, _) = consumer.ask(Method::POST, &accept, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    // Again once accepted; another offer is refused by then.
+    // Again once accepted. A new message is refused by then, even with the
+    // same offer: the TCK's CN_C:03-05.
     twice(&consumer, &offers, counter).await;
     let other = message(
         "ContractOfferMessage",
         &path,
-        json!({"offer": offer("use")}),
+        json!({"@id": "urn:uuid:m2", "offer": offer("read")}),
     );
     let status = consumer.called_back(&offers, other).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
