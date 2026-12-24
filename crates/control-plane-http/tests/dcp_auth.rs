@@ -1081,6 +1081,8 @@ async fn assert_control_plane_token(
     assert_eq!(claims["aud"], audience);
     assert!(claims["exp"].as_u64().unwrap() > now_secs());
     assert!(claims["jti"].is_string());
+    // EDC refuses a token without an access token, whatever the message.
+    assert!(claims["token"].is_string(), "{claims}");
 }
 
 #[tokio::test]
@@ -1205,6 +1207,8 @@ async fn a_request_to_a_provider_carries_a_token_for_it() {
     let (_, _, claims) = decode_jws_unverified(&token).unwrap();
     assert_eq!(claims["iss"], cp.did.as_str());
     assert_eq!(claims["aud"], provider.did());
+    // For the provider to read this participant's credentials with.
+    assert!(claims["token"].is_string(), "{claims}");
 }
 
 /// Only the provider the negotiation was started with moves it; it needs a
