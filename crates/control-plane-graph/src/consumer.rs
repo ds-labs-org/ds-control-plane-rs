@@ -100,6 +100,11 @@ fn write_transfer(t: &ConsumerTransfer) -> Result<(NamedNode, Vec<Quad>), GraphE
     w.add(node.clone(), dspace("state"), state_iri(t.state));
     w.add_str(node.clone(), dspace("agreementId"), &t.agreement_id);
     w.add_str(node.clone(), dcterms("format"), &t.format);
+    w.add_str(
+        node.clone(),
+        dscp("push"),
+        if t.push { "true" } else { "false" },
+    );
     w.add_opt_str(node.clone(), dscp("error"), t.error.as_deref());
     if let Some(flow) = &t.data_flow {
         w.add_str(node.clone(), dscp("dataplaneId"), &flow.data_plane_id);
@@ -124,6 +129,7 @@ fn read_transfer(r: &Reader<'_>, node: &NamedNode) -> Result<ConsumerTransfer, G
         format: r.str(s, &dcterms("format"))?,
         state: read_state(r, s)?,
         data_flow: read_flow(r, s)?,
+        push: r.str(s, &dscp("push"))? == "true",
         error: r.opt_str(s, &dscp("error"))?,
     })
 }

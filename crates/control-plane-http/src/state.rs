@@ -1,7 +1,7 @@
 //! Shared application state: the connector's settings and the RDF store
 //! (`control-plane-graph`) that holds its catalog and its negotiation/
-//! transfer-process records, keyed by `providerPid` since this bootstrap
-//! only ever plays the Provider role.
+//! transfer-process records: keyed by `providerPid` as a Provider, by
+//! `consumerPid` as a Consumer.
 
 use std::sync::{Arc, Weak};
 
@@ -12,6 +12,7 @@ use control_plane_graph::{ConnectorSettings, ControlPlaneGraph, GraphError};
 
 use crate::callback::Callbacks;
 use crate::config::Config;
+use crate::consumer::Addresses;
 use crate::flow::DataPlanes;
 
 /// The dataset id the catalog is seeded with when the settings graph holds
@@ -34,6 +35,8 @@ pub struct AppState {
     pub callbacks: Callbacks,
     /// Signals the data planes that run transfers (`config.signaling`).
     pub data_planes: DataPlanes,
+    /// Where the data of this connector's own transfers can be fetched.
+    pub addresses: Addresses,
     /// DCP authentication of counterparties (`config.dcp`), with this
     /// connector's own DCP identity. `None`: DSP endpoints are
     /// unauthenticated.
@@ -78,6 +81,7 @@ impl AppState {
             graph: Arc::new(graph),
             callbacks: Callbacks::new(dcp.clone()),
             data_planes: DataPlanes::default(),
+            addresses: Addresses::default(),
             dcp,
         })
     }

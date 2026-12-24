@@ -11,6 +11,7 @@ pub mod auth;
 pub mod callback;
 pub mod catalog;
 pub mod config;
+pub mod consumer;
 pub mod flow;
 pub mod management;
 pub mod metadata;
@@ -26,6 +27,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Json, middleware};
 
+use control_plane_core::consumer::{ConsumerNegotiation, ConsumerTransfer};
 use control_plane_graph::ControlPlaneGraph;
 
 use crate::config::Config;
@@ -88,6 +90,7 @@ pub async fn build_with_listener(
     // picked up; only negotiations with such work spawn a task.
     negotiation::resume(&state).await;
     flow::resume(&state).await;
+    consumer::resume_all(&state).await;
 
     let signaling = match &config.signaling {
         Some(signaling) => {
@@ -175,6 +178,39 @@ pub async fn build_with_listener(
             state.clone(),
             auth::authenticate,
         ));
+    let callback = format!("{dsp}{}", consumer::CALLBACK_PATH);
+    let negotiations = format!("{callback}/negotiations/{{consumer_pid}}");
+    let transfers = format!("{callback}/transfers/{{consumer_pid}}");
+    let callback_routes = Router::new()
+        .route(&negotiations, get(consumer::get::<ConsumerNegotiation>))
+        .route(&format!("{negotiations}/offers"), post(consumer::on_offer))
+        .route(
+            &format!("{negotiations}/agreement"),
+            post(consumer::on_agreement),
+        )
+        .route(&format!("{negotiations}/events"), post(consumer::on_event))
+        .route(
+            &format!("{negotiations}/termination"),
+            post(consumer::on_termination::<ConsumerNegotiation>),
+        )
+        .route(&transfers, get(consumer::get::<ConsumerTransfer>))
+        .route(&format!("{transfers}/start"), post(consumer::on_start))
+        .route(
+            &format!("{transfers}/suspension"),
+            post(consumer::on_suspension),
+        )
+        .route(
+            &format!("{transfers}/completion"),
+            post(consumer::on_completion),
+        )
+        .route(
+            &format!("{transfers}/termination"),
+            post(consumer::on_termination::<ConsumerTransfer>),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::authenticate_provider,
+        ));
     let mut public_routes = Router::new().route(
         "/.well-known/dspace-version",
         get(metadata::well_known_version),
@@ -200,6 +236,7 @@ pub async fn build_with_listener(
     }
     let router = public_routes
         .merge(dsp_routes)
+        .merge(callback_routes)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state);
 

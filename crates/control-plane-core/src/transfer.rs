@@ -38,7 +38,8 @@ impl TransferState {
 ///   cover the initial start since the binding's own prose only says
 ///   "after it has been suspended" for the *re*-start case).
 /// - `STARTED -> SUSPENDED -> STARTED`: suspend/resume.
-/// - `STARTED -> COMPLETED`, `SUSPENDED -> COMPLETED`: completion.
+/// - `STARTED -> COMPLETED`: completion. A suspended transfer is resumed
+///   first, as the DSP TCK has it (`TP_C:03-03`).
 /// - `* -> TERMINATED`: from any non-terminal state, either party.
 pub fn is_valid_transition(from: TransferState, to: TransferState) -> bool {
     use TransferState::*;
@@ -50,11 +51,7 @@ pub fn is_valid_transition(from: TransferState, to: TransferState) -> bool {
     }
     matches!(
         (from, to),
-        (Requested, Started)
-            | (Started, Suspended)
-            | (Started, Completed)
-            | (Suspended, Started)
-            | (Suspended, Completed)
+        (Requested, Started) | (Started, Suspended) | (Started, Completed) | (Suspended, Started)
     )
 }
 

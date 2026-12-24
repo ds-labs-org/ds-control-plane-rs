@@ -9,6 +9,12 @@
 //! every request passes as `Participant(None)` and the `Authorization`
 //! header is ignored. `/.well-known/dspace-version` and the DID document
 //! are not behind it.
+//!
+//! The callback routes of the Consumer role are behind
+//! [`authenticate_provider`], which asks for the token only. A message there
+//! is about a process this connector started with a Provider it named, and
+//! only that participant's messages are taken: who it is, is all there is to
+//! check. DCP does not oblige it to present credentials of its own.
 
 use std::sync::Arc;
 
@@ -20,6 +26,7 @@ use axum::response::{IntoResponse, Response};
 use control_plane_core::catalog::CatalogError;
 use control_plane_core::negotiation::ContractNegotiationError;
 use control_plane_core::transfer::TransferErrorMessage;
+use control_plane_dcp::DcpError;
 
 use crate::state::AppState;
 
@@ -49,32 +56,54 @@ pub async fn authenticate(
 ) -> Response {
     let participant = match &state.dcp {
         None => Participant(None),
-        Some(dcp) => {
-            let authorization = request
-                .headers()
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok());
-            match dcp.authenticate(authorization).await {
-                Ok((token, _)) => Participant(Some(token.participant_did)),
-                Err(error) => {
-                    tracing::info!(path = %request.uri().path(), %error, "DCP authentication failed");
-                    let provider_pid = params.ok().and_then(|p| {
-                        p.iter()
-                            .find(|(name, _)| *name == "provider_pid")
-                            .map(|(_, v)| v.to_string())
-                    });
-                    return unauthorized(
-                        &state,
-                        request.uri().path(),
-                        provider_pid,
-                        error.to_string(),
-                    );
-                }
-            }
-        }
+        Some(dcp) => match dcp.authenticate(authorization(&request)).await {
+            Ok((token, _)) => Participant(Some(token.participant_did)),
+            Err(error) => return unauthenticated(&state, params, &request, &error),
+        },
     };
     request.extensions_mut().insert(participant);
     next.run(request).await
+}
+
+/// The route layer of the callback routes: see the module doc.
+pub async fn authenticate_provider(
+    State(state): State<Arc<AppState>>,
+    params: Result<RawPathParams, axum::extract::rejection::RawPathParamsRejection>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let participant = match &state.dcp {
+        None => Participant(None),
+        Some(dcp) => match dcp.verify_self_issued_token(authorization(&request)).await {
+            Ok(token) => Participant(Some(token.participant_did)),
+            Err(error) => return unauthenticated(&state, params, &request, &error),
+        },
+    };
+    request.extensions_mut().insert(participant);
+    next.run(request).await
+}
+
+fn authorization(request: &Request) -> Option<&str> {
+    request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+}
+
+fn unauthenticated(
+    state: &AppState,
+    params: Result<RawPathParams, axum::extract::rejection::RawPathParamsRejection>,
+    request: &Request,
+    error: &DcpError,
+) -> Response {
+    let path = request.uri().path();
+    tracing::info!(%path, %error, "DCP authentication failed");
+    let provider_pid = params.ok().and_then(|p| {
+        p.iter()
+            .find(|(name, _)| *name == "provider_pid")
+            .map(|(_, v)| v.to_string())
+    });
+    unauthorized(state, path, provider_pid, error.to_string())
 }
 
 fn unauthorized(
@@ -83,12 +112,15 @@ fn unauthorized(
     provider_pid: Option<String>,
     reason: String,
 ) -> Response {
-    let dsp = &state.config.dsp_path;
+    let path = path.strip_prefix(&state.config.dsp_path).unwrap_or(path);
+    let path = path
+        .strip_prefix(crate::consumer::CALLBACK_PATH)
+        .unwrap_or(path);
     // The DSP error schemas require a providerPid; a request that names
     // none (an initial request) gets one minted for the error, as a
     // refused initial request already does.
     let pid = || provider_pid.unwrap_or_else(|| format!("urn:uuid:{}", uuid::Uuid::new_v4()));
-    let mut response = if path.starts_with(&format!("{dsp}/negotiations")) {
+    let mut response = if path.starts_with("/negotiations") {
         Json(ContractNegotiationError::new(
             Some(pid()),
             None,
@@ -96,7 +128,7 @@ fn unauthorized(
             reason,
         ))
         .into_response()
-    } else if path.starts_with(&format!("{dsp}/transfers")) {
+    } else if path.starts_with("/transfers") {
         Json(TransferErrorMessage::new(Some(pid()), None, "401", reason)).into_response()
     } else {
         Json(CatalogError::new("401", reason)).into_response()

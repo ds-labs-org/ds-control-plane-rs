@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use control_plane_graph::{ControlPlaneGraph, DataPlane};
@@ -32,6 +32,8 @@ struct Peer {
     statuses: Arc<Mutex<Vec<(&'static str, u16)>>>,
     /// The data plane answers `prepare` with 202 `PREPARING`.
     asynchronous: Arc<Mutex<bool>>,
+    /// It takes the data at an address of its own.
+    push: Arc<Mutex<bool>>,
 }
 
 impl Peer {
@@ -42,6 +44,7 @@ impl Peer {
             received: Arc::default(),
             statuses: Arc::default(),
             asynchronous: Arc::default(),
+            push: Arc::default(),
         };
         let router = Router::new()
             .route("/{*path}", axum::routing::any(answer))
@@ -111,13 +114,25 @@ async fn answer(
         "dp/dataflows/prepare" if *peer.asynchronous.lock().unwrap() => {
             (StatusCode::ACCEPTED, Json(flow("PREPARING"))).into_response()
         }
-        "dp/dataflows/prepare" => Json(flow("PREPARED")).into_response(),
+        "dp/dataflows/prepare" => {
+            let mut status = flow("PREPARED");
+            if *peer.push.lock().unwrap() {
+                status["dataAddress"] = address("push-1");
+            }
+            Json(status).into_response()
+        }
         "dp/dataflows/start" => {
             let mut status = flow("STARTED");
             status["dataAddress"] = address("access-1");
             Json(status).into_response()
         }
-        p if p.ends_with("/resume") => Json(flow("STARTED")).into_response(),
+        p if p.ends_with("/resume") => {
+            let mut status = flow("STARTED");
+            if *peer.push.lock().unwrap() {
+                status["dataAddress"] = address("push-2");
+            }
+            Json(status).into_response()
+        }
         _ => StatusCode::OK.into_response(),
     }
 }
@@ -847,6 +862,67 @@ async fn an_asynchronous_preparation_is_waited_for() {
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(provider.count("/transfers/request"), 1);
+}
+
+/// A pull transfer resumed from this side waits for the provider's new
+/// address before the data plane resumes.
+#[tokio::test]
+async fn a_resumed_pull_waits_for_the_new_address() {
+    let (consumer, provider) = with_agreement(true).await;
+    let plane = Peer::start().await;
+    register(&consumer, &plane);
+    let path = consumer.transfer("urn:uuid:a1").await;
+    provider.wait_for("/transfers/request").await;
+    let start = |token| {
+        message(
+            "TransferStartMessage",
+            &path,
+            json!({"dataAddress": address(token)}),
+        )
+    };
+    let at = format!("{path}/start");
+    assert_eq!(consumer.called_back(&at, start("t1")).await, 200);
+    for command in ["suspend", "resume"] {
+        let (status, body) = consumer
+            .ask(Method::POST, &format!("{path}/{command}"), Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!((plane.count("/suspend"), plane.count("/resume")), (1, 0));
+    assert_eq!(consumer.called_back(&at, start("t2")).await, 200);
+    let resumed = plane.wait_for("/resume").await;
+    assert_eq!(
+        resumed["dataAddress"]["endpointProperties"][0]["value"],
+        "t2"
+    );
+}
+
+/// A push transfer resumed from this side: the data plane resumes first
+/// and its new address goes to the provider.
+#[tokio::test]
+async fn a_resumed_push_sends_the_new_address() {
+    let (consumer, provider) = with_agreement(true).await;
+    let plane = Peer::start().await;
+    *plane.push.lock().unwrap() = true;
+    register(&consumer, &plane);
+    let path = consumer.transfer("urn:uuid:a1").await;
+    let request = provider.wait_for("/transfers/request").await;
+    let token = |body: &Value| body["dataAddress"]["endpointProperties"][0]["value"].clone();
+    assert_eq!(token(&request), "push-1");
+    let start = message("TransferStartMessage", &path, json!({}));
+    assert_eq!(
+        consumer.called_back(&format!("{path}/start"), start).await,
+        200
+    );
+    for command in ["suspend", "resume"] {
+        let (status, body) = consumer
+            .ask(Method::POST, &format!("{path}/{command}"), Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let start = provider.wait_for("/transfers/urn:uuid:p1/start").await;
+    assert_eq!(token(&start), "push-2");
+    consumer.wait(&path, "STARTED").await;
 }
 
 #[tokio::test]

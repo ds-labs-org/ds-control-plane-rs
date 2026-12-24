@@ -34,7 +34,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub enum CallbackError {
     #[error("callback request failed: {0}")]
     Request(#[from] reqwest::Error),
-    #[error("consumer answered {0}")]
+    #[error("the other participant answered {0}")]
     Status(reqwest::StatusCode),
     #[error("{0}")]
     Unusable(String),
@@ -46,21 +46,27 @@ pub enum CallbackError {
 /// parser resolves a `.` or `..` segment away even when percent-encoded,
 /// so such a pid can never be sent as one segment.
 pub fn check(callback: &str, consumer_pid: &str) -> Result<(), String> {
-    let parsed =
-        reqwest::Url::parse(callback).map_err(|e| format!("callbackAddress is not a URL: {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("callbackAddress must be an http or https URL".to_string());
-    }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err("callbackAddress must not have a query or fragment".to_string());
-    }
+    check_base("callbackAddress", callback)?;
     if matches!(consumer_pid, "." | "..") {
         return Err("consumerPid cannot be a URL path segment".to_string());
     }
     Ok(())
 }
 
-/// The HTTP client for Consumer callbacks.
+/// Why DSP paths can't be appended to `url`, called `name` in the message.
+pub(crate) fn check_base(name: &str, url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("{name} is not a URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("{name} must be an http or https URL"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!("{name} must not have a query or fragment"));
+    }
+    Ok(())
+}
+
+/// The HTTP client for messages to other participants: a Consumer's
+/// callbacks, and as a Consumer ([`crate::consumer`]) the Provider.
 #[derive(Clone)]
 pub struct Callbacks {
     client: reqwest::Client,
@@ -170,19 +176,51 @@ impl Callbacks {
             .await
     }
 
-    async fn post(
+    /// Posts `body` to `url` as this connector, to `participant`.
+    pub async fn post(
         &self,
         participant: Option<&str>,
         url: &str,
         body: &impl serde::Serialize,
     ) -> Result<(), CallbackError> {
+        self.exchange(participant, url, body).await.map(|_| ())
+    }
+
+    /// [`Self::post`], and returns the JSON answer, of at most `max` bytes.
+    pub async fn request(
+        &self,
+        participant: Option<&str>,
+        url: &str,
+        body: &impl serde::Serialize,
+        max: usize,
+    ) -> Result<serde_json::Value, CallbackError> {
+        let mut response = self.exchange(participant, url, body).await?;
+        let mut answer = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if answer.len() + chunk.len() > max {
+                return Err(CallbackError::Unusable(format!(
+                    "the answer is larger than {max} bytes"
+                )));
+            }
+            answer.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&answer)
+            .map_err(|e| CallbackError::Unusable(format!("the answer is not JSON: {e}")))
+    }
+
+    async fn exchange(
+        &self,
+        participant: Option<&str>,
+        url: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<reqwest::Response, CallbackError> {
         let mut request = self.client.post(url).json(body);
         if let (Some(dcp), Some(participant)) = (&self.dcp, participant) {
             request = request.bearer_auth(dcp.mint_self_issued_token(participant, None));
         }
         let response = request.send().await?;
         if response.status().is_success() {
-            Ok(())
+            Ok(response)
         } else {
             Err(CallbackError::Status(response.status()))
         }

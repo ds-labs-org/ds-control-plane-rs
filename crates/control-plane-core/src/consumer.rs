@@ -91,8 +91,8 @@ impl ConsumerNegotiation {
         Ok(())
     }
 
-    /// The Provider sent `agreement`. It is kept whatever it says: check
-    /// [`mismatch`] before verifying it.
+    /// Takes the Provider's `agreement`, which must have no [`mismatch`]
+    /// with [`Self::offer`]: that is for the caller to check.
     pub fn agreed(&mut self, agreement: Agreement) -> Result<(), NegotiationError> {
         self.transition(NegotiationState::Agreed)?;
         self.agreement = Some(agreement);
@@ -172,6 +172,9 @@ pub struct ConsumerTransfer {
     /// `Accepted`, it is preparing; `Open`, it is ready and the Provider
     /// has been asked.
     pub data_flow: Option<DataFlow>,
+    /// The Provider pushes the data to an address of this connector's data
+    /// plane, instead of giving one to fetch it from.
+    pub push: bool,
     pub error: Option<String>,
 }
 
@@ -192,6 +195,7 @@ impl ConsumerTransfer {
             format: format.into(),
             state: TransferState::Requested,
             data_flow: None,
+            push: false,
             error: None,
         }
     }

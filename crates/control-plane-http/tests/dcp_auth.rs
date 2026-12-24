@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use control_plane_dcp::DcpConfig;
-use control_plane_http::config::Config;
+use control_plane_http::config::{Config, ManagementConfig};
 use dcp_core::{
     DcpKeyPair, decode_jws_unverified, find_verifying_key, now_secs, resolve_did, sign_jws,
     verify_jws_signature,
@@ -121,6 +121,7 @@ impl Consumer {
             .route("/consumer/did.json", get(consumer_did))
             .route("/cs/presentations/query", post(presentation_query))
             .route("/cb/negotiations/{pid}/{kind}", post(callback))
+            .route("/cb/negotiations/request", post(contract_requested))
             .with_state(consumer.clone());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         consumer
@@ -206,6 +207,23 @@ async fn callback(
         .unwrap()
         .push((format!("/negotiations/{pid}/{kind}"), authorization, body));
     StatusCode::OK
+}
+
+/// The same server as a provider: takes a contract request.
+async fn contract_requested(
+    State(c): State<Consumer>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let authorization = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let ack = json!({"@type": "ContractNegotiation", "providerPid": "urn:uuid:p1",
+                     "consumerPid": body["consumerPid"], "state": "REQUESTED"});
+    let request = ("/negotiations/request".to_string(), authorization, body);
+    c.callbacks.lock().unwrap().push(request);
+    Json(ack)
 }
 
 /// The Credential Service: checks the verifier's Self-Issued ID Token as
@@ -316,6 +334,8 @@ async fn presentation_query(
 struct ControlPlane {
     did: String,
     base: String,
+    /// The management API, if it is on.
+    management: String,
     graph: Arc<control_plane_graph::ControlPlaneGraph>,
     http: reqwest::Client,
 }
@@ -368,10 +388,14 @@ impl ControlPlane {
             .await
             .unwrap();
         let graph = app.graph.clone();
+        let management = app.management.as_ref().map_or(String::new(), |(l, _)| {
+            format!("http://{}/management/v1", l.local_addr().unwrap())
+        });
         tokio::spawn(control_plane_http::serve(app));
         Self {
             did,
             base: format!("http://{addr}"),
+            management,
             graph,
             http: reqwest::Client::new(),
         }
@@ -1112,4 +1136,116 @@ async fn a_resumed_negotiation_keeps_its_participant() {
     assert_eq!(received[0].0, "/negotiations/urn:uuid:resumed-c/agreement");
     assert_eq!(received[0].2["agreement"]["assignee"], consumer.did());
     assert_control_plane_token(&cp, received[0].1.as_deref(), consumer.did()).await;
+}
+
+// ---- the consumer role ----
+
+const MANAGEMENT_TOKEN: &str = "management-token";
+
+/// Asks `cp` to negotiate with `provider`; returns the negotiation's id
+/// and the token its request carried.
+async fn negotiate_with(cp: &ControlPlane, provider: &Consumer) -> (String, String) {
+    let request = json!({
+        "providerId": provider.did(),
+        "providerAddress": provider.callback_address(),
+        "offer": contract_request("", None)["offer"],
+        "autoVerify": false,
+    });
+    let answer = cp
+        .http
+        .post(format!("{}/negotiations", cp.management))
+        .bearer_auth(MANAGEMENT_TOKEN)
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 201);
+    let answer: Value = answer.json().await.unwrap();
+    let (path, authorization, body) = wait_for_callbacks(provider, 1).await.remove(0);
+    assert_eq!(path, "/negotiations/request");
+    let id = answer["id"].as_str().unwrap().to_string();
+    assert_eq!(body["consumerPid"], id.as_str());
+    let token = authorization.expect("the request carries a token");
+    (id, token.trim_start_matches("Bearer ").to_string())
+}
+
+async fn start_as_consumer(issuer: &Issuer) -> ControlPlane {
+    ControlPlane::start_with(&[issuer], |config| {
+        config.management = Some(ManagementConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            token: MANAGEMENT_TOKEN.to_string(),
+        });
+    })
+    .await
+}
+
+fn agreement_for(id: &str, provider: &Consumer, assignee: &str) -> Value {
+    json!({
+        "@type": "ContractAgreementMessage",
+        "providerPid": "urn:uuid:p1",
+        "consumerPid": id,
+        "agreement": {
+            "@id": "urn:uuid:a1",
+            "@type": "Agreement",
+            "target": "urn:uuid:control-plane-rs-seed-dataset",
+            "timestamp": "2026-12-24T00:00:00Z",
+            "assigner": provider.did(),
+            "assignee": assignee,
+            "permission": [{"action": "use"}]
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_request_to_a_provider_carries_a_token_for_it() {
+    let issuer = Issuer::start().await;
+    let provider = Consumer::start().await;
+    let cp = start_as_consumer(&issuer).await;
+    let (_, token) = negotiate_with(&cp, &provider).await;
+    let (_, _, claims) = decode_jws_unverified(&token).unwrap();
+    assert_eq!(claims["iss"], cp.did.as_str());
+    assert_eq!(claims["aud"], provider.did());
+}
+
+/// Only the provider the negotiation was started with moves it; it needs a
+/// token, but no credentials.
+#[tokio::test]
+async fn only_the_provider_itself_may_call_back() {
+    let issuer = Issuer::start().await;
+    let provider = Consumer::start().await;
+    let other = Consumer::with_credential(&issuer, MEMBERSHIP).await;
+    let cp = start_as_consumer(&issuer).await;
+    let (id, _) = negotiate_with(&cp, &provider).await;
+    let path = format!("/callback/negotiations/{id}");
+    let agreement = agreement_for(&id, &provider, &cp.did);
+    let to = format!("{path}/agreement");
+
+    let url = format!("{DSP}{to}");
+    let (status, body) = cp.call("POST", &url, None, Some(agreement.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["@type"], "ContractNegotiationError");
+    for (method, path) in [("POST", &to), ("GET", &path)] {
+        let sent = (method == "POST").then(|| agreement.clone());
+        let (status, _) = cp.dsp(&other, method, path, sent).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
+    }
+    let (status, body) = cp.dsp(&provider, "POST", &to, Some(agreement)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = cp.dsp(&provider, "GET", &path, None).await;
+    assert_eq!((status, &body["state"]), (StatusCode::OK, &json!("AGREED")));
+}
+
+#[tokio::test]
+async fn an_agreement_for_another_participant_is_refused() {
+    let issuer = Issuer::start().await;
+    let provider = Consumer::start().await;
+    let cp = start_as_consumer(&issuer).await;
+    let (id, _) = negotiate_with(&cp, &provider).await;
+    let path = format!("/callback/negotiations/{id}");
+    let agreement = agreement_for(&id, &provider, "did:web:someone.example");
+    let to = format!("{path}/agreement");
+    let (status, _) = cp.dsp(&provider, "POST", &to, Some(agreement)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, body) = cp.dsp(&provider, "GET", &path, None).await;
+    assert_eq!(body["state"], "TERMINATED");
 }

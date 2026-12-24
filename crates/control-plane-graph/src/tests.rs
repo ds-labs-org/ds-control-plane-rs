@@ -993,6 +993,7 @@ fn consumer_records_round_trip() {
     graph
         .update_consumer_transfer("urn:uuid:c2", |t| {
             t.provider_pid = Some("urn:uuid:p2".to_string());
+            t.push = true;
             t.data_flow = Some(DataFlow {
                 data_plane_id: "dp".to_string(),
                 progress: FlowProgress::Starting,
@@ -1001,6 +1002,7 @@ fn consumer_records_round_trip() {
         })
         .unwrap();
     t.provider_pid = Some("urn:uuid:p2".to_string());
+    t.push = true;
     t.data_flow = Some(DataFlow {
         data_plane_id: "dp".to_string(),
         progress: FlowProgress::Starting,
