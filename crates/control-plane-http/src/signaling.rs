@@ -152,24 +152,24 @@ async fn transfer_of(
     id: &str,
     body: &DataFlowStatusMessage,
     expected: Option<DataFlowState>,
-) -> Result<TransferProcess, Response> {
+) -> Result<TransferProcess, Box<Response>> {
     if body.data_flow_id.as_deref() != Some(id) {
-        return Err(error(
+        return Err(Box::new(error(
             StatusCode::BAD_REQUEST,
             "dataFlowId is not the one in the path",
-        ));
+        )));
     }
     if expected.is_some_and(|s| s != body.state) {
-        return Err(error(
+        return Err(Box::new(error(
             StatusCode::BAD_REQUEST,
             "state is not the one this endpoint reports",
-        ));
+        )));
     }
     let pid = id.to_string();
     match state.with_graph(move |g| g.transfer(&pid)).await {
         Ok(Some(t)) if t.data_flow.is_some() => Ok(t),
-        Ok(_) => Err(no_transfer(id)),
-        Err(e) => Err(store_error(&e)),
+        Ok(_) => Err(Box::new(no_transfer(id))),
+        Err(e) => Err(Box::new(store_error(&e))),
     }
 }
 
@@ -181,7 +181,7 @@ async fn started(
 ) -> Response {
     let transfer = match transfer_of(&state, &id, &body, Some(DataFlowState::Started)).await {
         Ok(transfer) => transfer,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match transfer.state {
         TransferState::Requested => {
@@ -205,7 +205,7 @@ async fn completed(
     Json(body): Json<DataFlowStatusMessage>,
 ) -> Response {
     if let Err(response) = transfer_of(&state, &id, &body, Some(DataFlowState::Completed)).await {
-        return response;
+        return *response;
     }
     let pid = id.clone();
     let updated = state
@@ -242,7 +242,7 @@ async fn errored(
             tracing::error!(provider_pid = %id, error = ?body.error, "the data plane reports an unrecoverable error");
             StatusCode::OK.into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -258,7 +258,7 @@ async fn prepared(
             StatusCode::BAD_REQUEST,
             "a provider's data flow is not prepared",
         ),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
