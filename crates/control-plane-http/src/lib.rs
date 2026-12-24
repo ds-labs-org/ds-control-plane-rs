@@ -12,6 +12,7 @@ pub mod callback;
 pub mod catalog;
 pub mod config;
 pub mod flow;
+pub mod management;
 pub mod metadata;
 pub mod negotiation;
 pub mod signaling;
@@ -42,6 +43,8 @@ pub struct App {
     pub router: Router,
     /// The Data Plane Signaling API and its own listener, when it is on.
     pub signaling: Option<(tokio::net::TcpListener, Router)>,
+    /// The management API and its own listener, when it is on.
+    pub management: Option<(tokio::net::TcpListener, Router)>,
     /// The store the router serves. A persistent store holds RocksDB's
     /// exclusive lock, so no other process can open it while the server
     /// runs: in-process code (a Contreforts `ControlPlaneConnector` in
@@ -96,6 +99,15 @@ pub async fn build_with_listener(
                 );
             }
             Some((listener, signaling::router(state.clone())))
+        }
+        None => None,
+    };
+
+    let management = match &config.management {
+        Some(management) => {
+            let listener = tokio::net::TcpListener::bind(management.bind).await?;
+            tracing::info!(addr = %listener.local_addr()?, path = management::BASE_PATH, "management API on");
+            Some((listener, management::router(state.clone())))
         }
         None => None,
     };
@@ -195,23 +207,25 @@ pub async fn build_with_listener(
         listener,
         router,
         signaling,
+        management,
         graph,
     })
 }
 
-/// Runs the router (and the signaling API's, when it is on) against its
-/// already-bound listener until one exits (an error) or the process
+/// Runs the router (and the signaling and management APIs, when they are
+/// on) against its already-bound listener until one exits (an error) or the process
 /// receives ctrl-c.
 pub async fn serve(app: App) -> anyhow::Result<()> {
-    let signaling = async {
-        match app.signaling {
+    async fn optional(api: Option<(tokio::net::TcpListener, Router)>) -> std::io::Result<()> {
+        match api {
             Some((listener, router)) => axum::serve(listener, router).await,
             None => std::future::pending().await,
         }
-    };
+    }
     tokio::select! {
         result = axum::serve(app.listener, app.router) => result?,
-        result = signaling => result?,
+        result = optional(app.signaling) => result?,
+        result = optional(app.management) => result?,
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
     }
     Ok(())

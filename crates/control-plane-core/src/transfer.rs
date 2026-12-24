@@ -368,6 +368,15 @@ mod tests {
         assert_eq!(t.state, TransferState::Started);
     }
 
+    /// The specification only completes a transfer that is started.
+    #[test]
+    fn a_suspended_transfer_is_not_completed() {
+        assert!(!is_valid_transition(
+            TransferState::Suspended,
+            TransferState::Completed
+        ));
+    }
+
     #[test]
     fn terminated_is_reachable_from_any_nonterminal_state() {
         for state in [

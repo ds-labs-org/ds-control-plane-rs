@@ -45,24 +45,31 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
+    let expected = state.config.signaling.as_ref().map(|c| c.token.as_str());
+    if has_token(&request, expected) {
+        next.run(request).await
+    } else {
+        token_needed()
+    }
+}
+
+/// Whether `request` carries the bearer token `expected` (never when there
+/// is none).
+pub(crate) fn has_token(request: &Request, expected: Option<&str>) -> bool {
     let given = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    let expected = state.config.signaling.as_ref().map(|c| c.token.as_str());
-    match (given, expected) {
-        (Some(given), Some(expected)) if same(given.as_bytes(), expected.as_bytes()) => {
-            next.run(request).await
-        }
-        _ => {
-            let mut response = error(StatusCode::UNAUTHORIZED, "a valid bearer token is needed");
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-            response
-        }
-    }
+    matches!((given, expected), (Some(given), Some(expected)) if same(given.as_bytes(), expected.as_bytes()))
+}
+
+pub(crate) fn token_needed() -> Response {
+    let mut response = error(StatusCode::UNAUTHORIZED, "a valid bearer token is needed");
+    response
+        .headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    response
 }
 
 /// Compares without stopping at the first difference.
@@ -70,7 +77,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn error(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({"error": message.into()}))).into_response()
 }
 

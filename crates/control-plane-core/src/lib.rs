@@ -17,10 +17,10 @@
 //! (expansion/compaction against the real context document — messages are
 //! read and written as plain, pre-compacted JSON matching what the context
 //! would compact *to*), full ODRL constraint semantics beyond the flat
-//! `leftOperand`/`operator`/`rightOperand` shape, and consumer-role message
-//! flows.
+//! `leftOperand`/`operator`/`rightOperand` shape.
 pub mod catalog;
 pub mod common;
+pub mod consumer;
 pub mod negotiation;
 pub mod signaling;
 pub mod transfer;
