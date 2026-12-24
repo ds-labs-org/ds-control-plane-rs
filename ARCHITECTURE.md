@@ -291,7 +291,8 @@ planes negotiating with each other). One more test there, not in CI, does the
 last with two real `ds-identity-hub-rs` processes (see its doc); it needs a
 hub whose token service signs as the participant.
 
-**Known gaps.** Not run with DCP against EDC. A Consumer here checks who
+**Known gaps.** A transfer with EDC has not been run with DCP on (the
+negotiation has, see "Exchanges with EDC 1.0.0"). A Consumer here checks who
 the Provider is, not its credentials. Only `did:web`. Only JWT VCs and VPs (VC data model 1.1 `vc`/`vp`
 claims; no VC data model 2.0 / JOSE-COSE envelopes, no Linked Data
 proofs). Only `scope`, no `presentationDefinition`. No revocation or
@@ -647,7 +648,19 @@ It found two defects the TCK does not see, both fixed: EDC's 503 was taken
 for a refusal, and an offer was answered without the negotiation in the
 body, which EDC takes for a failed delivery.
 
-Not covered: DCP with EDC, EDC's data plane, resuming a transfer. EDC
+**With DCP on** (2026-12-24), `edc_and_this_control_plane_negotiate_with_dcp`
+in `dcp_auth.rs` runs EDC's control plane as released on Maven Central
+(`tests/edc-dcp-connector`), with no test extension and no proxy. Each side
+has its own `ds-identity-hub-rs`, which holds its key and credentials and
+signs its tokens. Without a credential each refuses the other; with one, each
+negotiates as the consumer to `FINALIZED`, and the agreement names both DIDs.
+Not in CI either.
+
+It showed what EDC asks of a VC 1.1 credential: a date (`issuanceDate`, or
+the token's `nbf`), and a `credentialSubject` with at least one claim besides
+its `id`. A credential without them is a 401.
+
+Not covered: transfers with DCP on, EDC's data plane, resuming a transfer. EDC
 refuses requests without an `Authorization` header and agreements whose
 `assignee` is not its participant id. This control plane gives both only
 with DCP on, so a proxy in the test adds them: **with DCP off the two do not
