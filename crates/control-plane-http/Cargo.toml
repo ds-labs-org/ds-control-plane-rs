@@ -10,10 +10,15 @@ publish = false
 name = "ds-control-plane-rs"
 path = "src/main.rs"
 
+[features]
+default = ["vc11"]
+# Legacy: accept counterparties' VC 1.1 credentials.
+vc11 = ["control-plane-dcp/vc11"]
+
 [dependencies]
 control-plane-core = { path = "../control-plane-core" }
 control-plane-graph = { path = "../control-plane-graph" }
-control-plane-dcp = { path = "../control-plane-dcp" }
+control-plane-dcp = { path = "../control-plane-dcp", default-features = false }
 axum = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

@@ -134,6 +134,10 @@ pub enum DcpError {
     CredentialSubjectMismatch,
     #[error("credential has expired")]
     CredentialExpired,
+    #[error("credential has been revoked (its '{0}' status is set)")]
+    CredentialRevoked(String),
+    #[error("could not determine whether the credential is revoked: {0}")]
+    CredentialStatus(String),
     #[error("no valid credential of type '{0}' was presented")]
     MissingCredentialType(String),
 }

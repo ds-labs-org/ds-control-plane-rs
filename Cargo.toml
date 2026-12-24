@@ -32,6 +32,10 @@ anyhow = "1"
 axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
+# Status lists (crates/control-plane-dcp/src/status.rs).
+base64 = "0.22"
+flate2 = "1"
+
 # DCP primitives (compact JWS ES256, did:web resolution, DID documents),
 # used by crates/control-plane-dcp. Pinned at the same commit
 # ds-identity-hub-rs uses, so the two interoperate on identical code.

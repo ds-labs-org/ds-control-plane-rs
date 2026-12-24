@@ -7,7 +7,15 @@ repository.workspace = true
 publish = false
 description = "DCP (Decentralized Claims Protocol) verifier side for ds-control-plane-rs: checks a counterparty's Self-Issued ID Token, queries its Credential Service and verifies the presentation and credentials it returns, and gets the control plane's own tokens from its participant's token service."
 
+[features]
+default = ["vc11"]
+# Legacy: credentials and presentations of VC Data Model 1.1 (DCP's
+# `vc11-sl2021/jwt` profile). VC Data Model 2.0 is always supported.
+vc11 = []
+
 [dependencies]
+base64 = { workspace = true }
+flate2 = { workspace = true }
 ds-dcp-core-rs = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
