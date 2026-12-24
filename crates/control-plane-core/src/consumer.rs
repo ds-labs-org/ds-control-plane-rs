@@ -24,6 +24,8 @@ pub struct ConsumerNegotiation {
     pub offer: Offer,
     /// The Provider's offer, while it waits for a decision.
     pub counter_offer: Option<Offer>,
+    /// The `@id` of the message that brought the last offer, if it had one.
+    pub offer_message: Option<String>,
     pub agreement: Option<Agreement>,
     /// Verify a matching agreement without being asked to.
     pub auto_verify: bool,
@@ -46,6 +48,7 @@ impl ConsumerNegotiation {
             state: NegotiationState::Requested,
             offer,
             counter_offer: None,
+            offer_message: None,
             agreement: None,
             auto_verify: true,
             error: None,
@@ -64,20 +67,20 @@ impl ConsumerNegotiation {
         Ok(())
     }
 
-    /// The Provider made a counter-offer. The same one again, while it
-    /// waits or once it is accepted, changes nothing: the Provider repeats
-    /// it if it did not get the answer.
-    pub fn offered(&mut self, offer: Offer) -> Result<(), NegotiationError> {
-        let repeated = match self.state {
-            NegotiationState::Offered => self.counter_offer.as_ref() == Some(&offer),
-            NegotiationState::Accepted => self.offer == offer,
-            _ => false,
-        };
-        if repeated {
+    /// The Provider made a counter-offer, in a message with the `@id`
+    /// `message`. The same message again changes nothing: the Provider
+    /// repeats it if it did not get the answer.
+    pub fn offered(
+        &mut self,
+        offer: Offer,
+        message: Option<String>,
+    ) -> Result<(), NegotiationError> {
+        if message.is_some() && message == self.offer_message {
             return Ok(());
         }
         self.transition(NegotiationState::Offered)?;
         self.counter_offer = Some(offer);
+        self.offer_message = message;
         Ok(())
     }
 
@@ -290,7 +293,7 @@ mod tests {
         let mut n = ConsumerNegotiation::new("c", "p", "http://p", offer(json!([])));
         assert!(n.accept().is_err());
         let counter = offer(json!([{"action": "read"}]));
-        n.offered(counter.clone()).unwrap();
+        n.offered(counter.clone(), None).unwrap();
         assert!(n.agreed(agreement(json!([]))).is_err());
         assert!(n.agreement.is_none());
         n.accept().unwrap();

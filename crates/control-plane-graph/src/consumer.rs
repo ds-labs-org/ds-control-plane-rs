@@ -52,6 +52,11 @@ fn write_negotiation(n: &ConsumerNegotiation) -> Result<(NamedNode, Vec<Quad>), 
     if let Some(offer) = &n.counter_offer {
         write_offer(&mut w, node.clone(), dscp("counterOffer"), 0, offer);
     }
+    w.add_opt_str(
+        node.clone(),
+        dscp("offerMessage"),
+        n.offer_message.as_deref(),
+    );
     if let Some(agreement) = &n.agreement {
         write_agreement(&mut w, node.clone(), dspace("agreement"), agreement);
     }
@@ -76,6 +81,7 @@ fn read_negotiation(r: &Reader<'_>, node: &NamedNode) -> Result<ConsumerNegotiat
             property: dspace("offer"),
         })?,
         counter_offer: offer(dscp("counterOffer"))?,
+        offer_message: r.opt_str(s, &dscp("offerMessage"))?,
         agreement: match r.ordered_children(s, &dspace("agreement"))?.first() {
             Some(a) => Some(read_agreement(r, a.as_ref())?),
             None => None,

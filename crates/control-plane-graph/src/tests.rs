@@ -980,6 +980,7 @@ fn consumer_records_round_trip() {
     let mut n = obtained("urn:uuid:c1", "p");
     n.counter_offer = Some(wanted());
     n.auto_verify = false;
+    n.offer_message = Some("urn:uuid:m1".to_string());
     n.error = Some("why".to_string());
     graph.put_consumer_negotiation(&n).unwrap();
     assert_eq!(

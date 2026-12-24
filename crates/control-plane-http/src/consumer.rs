@@ -956,6 +956,7 @@ pub async fn on_offer(
             None => Ok(message.offer),
         }
     });
+    let message = body["@id"].as_str().map(String::from);
     let result = match offer {
         Ok(offer) => {
             receive(
@@ -964,7 +965,7 @@ pub async fn on_offer(
                 &pid,
                 &body,
                 |n: &mut ConsumerNegotiation| {
-                    n.offered(offer).map_err(wrong_state)?;
+                    n.offered(offer, message).map_err(wrong_state)?;
                     Ok(())
                 },
             )
