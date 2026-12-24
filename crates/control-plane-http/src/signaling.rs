@@ -167,24 +167,24 @@ async fn transfer_of(
     id: &str,
     body: &DataFlowStatusMessage,
     expected: Option<DataFlowState>,
-) -> Result<Flow, Response> {
+) -> Result<Flow, Box<Response>> {
     if body.data_flow_id.as_deref() != Some(id) {
-        return Err(error(
+        return Err(Box::new(error(
             StatusCode::BAD_REQUEST,
             "dataFlowId is not the one in the path",
-        ));
+        )));
     }
     if expected.is_some_and(|s| s != body.state) {
-        return Err(error(
+        return Err(Box::new(error(
             StatusCode::BAD_REQUEST,
             "state is not the one this endpoint reports",
-        ));
+        )));
     }
     flow_of(state, id).await
 }
 
 /// The transfer whose data flow is `id`.
-async fn flow_of(state: &AppState, id: &str) -> Result<Flow, Response> {
+async fn flow_of(state: &AppState, id: &str) -> Result<Flow, Box<Response>> {
     let pid = id.to_string();
     let found = state
         .with_graph(move |g| -> Result<Option<Flow>, GraphError> {
@@ -199,8 +199,8 @@ async fn flow_of(state: &AppState, id: &str) -> Result<Flow, Response> {
         .await;
     match found {
         Ok(Some(flow)) => Ok(flow),
-        Ok(None) => Err(no_transfer(id)),
-        Err(e) => Err(store_error(&e)),
+        Ok(None) => Err(Box::new(no_transfer(id))),
+        Err(e) => Err(Box::new(store_error(&e))),
     }
 }
 
@@ -228,7 +228,7 @@ async fn started(
                 "the provider starts a consumer's data flow",
             );
         }
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match transfer.state {
         TransferState::Requested => {
@@ -257,7 +257,7 @@ async fn completed(
             let done = consumer::completed_flow(&Arc::downgrade(&state), &id).await;
             return consumer_answer(&id, done);
         }
-        Err(response) => return response,
+        Err(response) => return *response,
     }
     let pid = id.clone();
     let updated = state
@@ -294,7 +294,7 @@ async fn errored(
             tracing::error!(data_flow = %id, error = ?body.error, "the data plane reports an unrecoverable error");
             StatusCode::OK.into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -315,7 +315,7 @@ async fn prepared(
             let asked = consumer::prepared_flow(&weak, &id, body.data_address).await;
             consumer_answer(&id, asked)
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -323,7 +323,7 @@ async fn prepared(
 async fn agreement(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let flow = match flow_of(&state, &id).await {
         Ok(flow) => flow,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let found = state
         .with_graph(move |g| match flow {
