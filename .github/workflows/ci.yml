@@ -69,3 +69,23 @@ jobs:
       # reporting a different failure set than documented, fails it.
       - name: Run the Dataspace Protocol TCK conformance test
         run: cargo test -p control-plane-http --test dsp_tck -- --ignored --nocapture
+
+  dps-tck:
+    name: Data Plane Signaling TCK (provider control plane)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # vendor/contreforts-core is a workspace member (git submodule).
+          submodules: true
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # The official eclipsedataspacetck/dps-tck-runtime image against an
+      # in-process control plane. The test asserts exactly which TCK tests
+      # pass and which fail (the consumer role is not implemented).
+      - name: Run the Data Plane Signaling TCK conformance test
+        run: cargo test -p control-plane-http --test dps_tck -- --ignored --nocapture

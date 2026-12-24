@@ -34,9 +34,10 @@ conformance suite:
 
 This project implements a **connector control plane**: the message
 handling and state machines behind those four surfaces. It is not a data
-plane (see sibling project [`ds-sql-dps-rs`](https://github.com/ds-labs-org/ds-sql-dps-rs)
-for a Data Plane Signaling driver) and not a DCP Credential Service. It
-is a DCP verifier: see "DCP authentication" below.
+plane, but can drive separate ones, such as sibling project
+[`ds-sql-dps-rs`](https://github.com/ds-labs-org/ds-sql-dps-rs): see "Data
+Plane Signaling" below. It is not a DCP Credential Service. It is a DCP
+verifier: see "DCP authentication" below.
 
 ## Scope
 
@@ -272,6 +273,58 @@ DID. The control plane offers no Credential Service of its own, so its
 callbacks carry no `token` claim for the Consumer to query it with. The
 jti cache is in memory and capped, so it forgets on restart.
 
+## Data Plane Signaling
+
+**2026-12-24.** With `SIGNALING_BIND` set, the control plane runs the data
+flow of each transfer on a registered data plane, per
+[Data Plane Signaling](https://eclipse-dataplane-signaling.github.io/dataplane-signaling/HEAD/)
+`1.0-RC4`, provider side. `flow.rs` sends the signals and `signaling.rs`
+serves the endpoints data planes call, on a listener of its own that
+always needs the `SIGNALING_TOKEN`.
+
+| DSP | Data plane | Then |
+|---|---|---|
+| `TransferRequestMessage` | `POST /dataflows/start` | `200 STARTED`: the transfer is `STARTED` and the consumer is sent a `TransferStartMessage` with the `DataAddress`. `202 STARTING`: the same once the data plane calls `.../dataflow/started`. Otherwise: `TERMINATED`, and the consumer is told. |
+| suspension | `.../suspend` | `SUSPENDED` once the data plane has done it; if it fails, 502 and no change. |
+| start (from `SUSPENDED`) | `.../resume` | `STARTED`, and the consumer is sent the new `DataAddress`, if any; if it fails, 502 and no change. |
+| completion | `.../completed` | `COMPLETED` at once; the signal follows. If the data plane refuses it, the flow is terminated instead. |
+| termination | `.../terminate` | `TERMINATED` at once; the signal follows. |
+| (sent to the consumer) | calls `.../dataflow/completed` | `COMPLETED`, and the consumer is told. |
+| | calls `.../dataflow/errored` | Logged only: the specification forbids a state change and telling the consumer. |
+
+**A flow must not outlive its transfer**, because its address gives access
+to data. The signal that ends a flow is repeated until the data plane takes
+it (0.2 s, doubling up to a minute), also for a transfer that ended while
+its flow was starting. How far each flow is (`dscp:flowProgress`:
+`STARTING`, `ACCEPTED`, `OPEN`, `CLOSED`) is stored with the transfer, so a
+restart picks this up. A data plane with flows that are not `CLOSED` can't
+be unregistered (409), and eviction takes those transfers last.
+
+Addresses are not stored, since they usually hold a token. So a transfer
+whose consumer had not received its address when the process stopped is
+terminated at the next start, unless the data plane is still `STARTING` it.
+
+A transfer request must carry a usable `callbackAddress` and a `format`
+that is a `profile` of a registered data plane (400 otherwise). If several
+serve it, always the same one is used: there is no load balancing.
+
+Known gaps:
+
+- **Calls to data planes are not authenticated.** A registration that asks
+  for it (`authorization`) is refused with a 400 rather than ignored.
+  Protect the data planes' signaling endpoints on the network.
+- **One token for all data planes**: any of them can report on, or read the
+  agreement of, another's flows.
+- **The consumer side** (`prepare`, `started`) comes with the consumer
+  role; `.../dataflow/prepared` is a 400.
+- **Policies are not evaluated** when a flow starts or while it runs.
+- An address sent after a resume is not sent again if the process stops
+  before the consumer has it; the consumer can suspend and resume again.
+- `ds-sql-dps-rs` as of this writing registers in an older format (register
+  it by hand, with `/api/v1` at the end of its endpoint), refuses to
+  suspend, and **keeps serving data after `completed`** (it revokes its
+  token only on a termination; a fix is on its way there).
+
 ## Contreforts: settings and runtime persistence
 
 **2026-10-14:** the catalog and all negotiation/transfer-process state moved
@@ -491,14 +544,16 @@ dsp_tck -- --ignored --nocapture`; takes a little over two minutes).
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs two jobs on every push/PR to `main`:
+`.github/workflows/ci.yml` runs three jobs on every push/PR to `main`:
 
 - **`quality`** — `cargo fmt --all -- --check`, `cargo clippy --workspace
   --all-targets -- -D warnings`, `cargo test --workspace` (which does not
-  run `dsp_tck.rs`'s `#[ignore]`d test). No Docker needed; this is the
+  run the `#[ignore]`d tests of `dsp_tck.rs` and `dps_tck.rs`). No Docker needed; this is the
   fast, always-on gate.
 - **`dsp-tck`** — the DSP TCK conformance test described above, on
   `ubuntu-latest` (Docker preinstalled). Gating, not `allow-failure` — an
   exact-match assertion against a documented, narrowed scope lets this
   still catch real regressions even though the TCK container itself
   reports real failures on every run.
+- **`dps-tck`** — the Data Plane Signaling TCK's control plane tests
+  (`tests/dps_tck.rs`), with exact sets of passes and failures.

@@ -18,9 +18,9 @@ transfer-process surfaces of a dataspace [=Connector=], as defined by the
 
 This project implements the **control plane** side of that split: the
 message-passing state machines and their HTTP surface. It does not
-implement a data plane (no wire-protocol data transfer of its own — see
-sibling project `ds-sql-dps-rs` for a Data Plane Signaling driver) or a
-DCP Credential Service. It is a DCP **verifier**: with DCP configured it
+implement a data plane: it drives separate ones over Data Plane Signaling
+(e.g. sibling project `ds-sql-dps-rs`). Nor is it a DCP Credential
+Service. It is a DCP **verifier**: with DCP configured it
 authenticates every DSP request (a Self-Issued ID Token plus credentials
 fetched from the counterparty's Credential Service, e.g.
 `ds-identity-hub-rs`) and binds agreements and transfers to the
@@ -47,8 +47,13 @@ a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
 - **Transfer process**: the full Provider-role HTTP surface (`transfers/request`,
   `.../start`, `.../completion`, `.../termination`, `.../suspension`) and a
   `TransferProcess` state machine matching the spec's state descriptions.
-  A transfer needs an agreement this connector has finalized. No data
-  plane wiring.
+  A transfer needs an agreement this connector has finalized.
+- **Data Plane Signaling** (`1.0-RC4`, provider side): optional. On, data
+  planes register themselves, each transfer request starts a data flow on
+  the one that serves its `format`, the consumer is sent the resulting
+  `DataAddress`, and suspending, resuming or ending the transfer does the
+  same to the flow. Off (the default), a transfer is only a state machine.
+  See "Data Plane Signaling" in `ARCHITECTURE.md`.
 - **Authentication (DCP)**: optional. Off (the default, and how the DSP
   TCK runs), the DSP endpoints are unauthenticated and the server logs a
   warning saying so. On, every catalog, negotiation and transfer request
@@ -129,6 +134,33 @@ DCP authentication is configured with:
 
 Setting any other `DCP_*` variable without `DCP_DID`, or an unusable
 value, stops startup rather than silently running unauthenticated.
+
+Data Plane Signaling is configured with:
+
+| Variable | Meaning |
+|---|---|
+| `SIGNALING_BIND` | `address:port` of the signaling API for data planes (`/signaling/v1/...`), a listener of its own. Unset: signaling is off. Keep it off public networks. |
+| `SIGNALING_TOKEN` | The bearer token data planes must present on it. Required with `SIGNALING_BIND`. |
+| `SIGNALING_DATASPACE_CONTEXT` | `dataspaceContext` in the messages to data planes. Default `default`. |
+| `SIGNALING_INSECURE_HTTP` | `true` accepts data planes whose endpoint is plain `http`. |
+
+A data plane registers with:
+
+```bash
+curl -X PUT http://localhost:8081/signaling/v1/dataplanes \
+  -H "Authorization: Bearer $SIGNALING_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"dataplaneId": "sql", "endpoint": "https://dataplane.example/api/v1", "profiles": ["HttpData-PULL"]}'
+```
+
+Turn DCP on along with signaling: without it, anyone who knows a finalized
+agreement id can request its data.
+
+### Data Plane Signaling TCK conformance
+
+`cargo test -p control-plane-http --test dps_tck -- --ignored --nocapture`
+runs the official TCK (`eclipsedataspacetck/dps-tck-runtime:1.3.0`, needs
+Docker). All five provider control plane tests (`CP_P`) pass; the five
+consumer ones (`CP_C`) fail, since that role is not implemented.
 
 ### Dataspace Protocol TCK conformance
 
