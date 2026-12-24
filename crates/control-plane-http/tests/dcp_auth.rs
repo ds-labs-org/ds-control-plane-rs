@@ -822,6 +822,8 @@ async fn the_agreement_is_granted_to_the_authenticated_did_and_opens_a_transfer(
 
     let (provider_pid, agreement) = finalized_agreement(&cp, &consumer).await;
     assert_eq!(agreement["assignee"], consumer.did());
+    // EDC compares it with the DID in the token.
+    assert_eq!(agreement["assigner"], cp.did);
     let stored = cp.graph.negotiation(&provider_pid).unwrap().unwrap();
     assert_eq!(stored.participant_id.as_deref(), Some(consumer.did()));
     let (status, ack) = cp
