@@ -180,6 +180,12 @@ ask $api/transfers -d '{"agreementId": "...", "format": "HttpData-PULL"}'
 ask $api/transfers/$transfer/data-address  # once STARTED
 ```
 
+### Exchanges with EDC 1.0.0
+
+`tests/edc_exchange.rs` runs this control plane against EDC's, each in both
+roles. The file says how to build EDC for it; see "Exchanges with EDC
+1.0.0" in `ARCHITECTURE.md` for what it covers.
+
 ### Data Plane Signaling TCK conformance
 
 `cargo test -p control-plane-http --test dps_tck -- --ignored --nocapture`

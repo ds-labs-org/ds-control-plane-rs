@@ -305,7 +305,9 @@ jti cache is in memory and capped, so it forgets on restart.
 A command answers 409 if the state does not allow it and 502 if the
 provider did not take it. The change is stored before the message leaves,
 since a provider may act on it before its HTTP response is back, and undone
-on a 502. Only a termination stands whatever the provider answers.
+on a 502. Only a termination stands whatever the provider answers. A 503 is
+not a refusal but "not yet": the message is sent again, for up to 8 s.
+A provider may repeat its messages too: one that is already taken is a 200.
 
 **An agreement is verified only if it is what was asked for**: the same
 dataset and the same permissions, prohibitions and obligations as the offer
@@ -599,13 +601,39 @@ already-known failure set this asserts and why each entry fails, and how
 to reproduce this run yourself (`cargo test -p control-plane-http --test
 dsp_tck -- --ignored --nocapture`; takes a little over two minutes).
 
+## Exchanges with EDC 1.0.0
+
+**2026-12-24.** `crates/control-plane-http/tests/edc_exchange.rs` runs this
+control plane against EDC's own control plane, as released, over DSP with
+DCP off. It needs EDC to be built first (see the file) and is not in CI yet.
+All pass:
+
+| Consumer | Provider | Exchange |
+|---|---|---|
+| this | EDC | catalog, negotiation of an offer found there, `FINALIZED` |
+| this | EDC | counter-offer from EDC, accepted here, `FINALIZED` |
+| this | EDC | transfers: started and completed by EDC; started, then suspended and terminated here |
+| EDC | this | negotiation asked through EDC's management API, `FINALIZED` |
+| EDC | this | transfer started with a data plane's address, completed by EDC |
+
+It found two defects the TCK does not see, both fixed: EDC's 503 was taken
+for a refusal, and an offer was answered without the negotiation in the
+body, which EDC takes for a failed delivery.
+
+Not covered: DCP with EDC, EDC's data plane, resuming a transfer. EDC
+refuses requests without an `Authorization` header and agreements whose
+`assignee` is not its participant id. This control plane gives both only
+with DCP on, so a proxy in the test adds them: **with DCP off the two do not
+work together.**
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs three jobs on every push/PR to `main`:
 
 - **`quality`** — `cargo fmt --all -- --check`, `cargo clippy --workspace
   --all-targets -- -D warnings`, `cargo test --workspace` (which does not
-  run the `#[ignore]`d tests of `dsp_tck.rs` and `dps_tck.rs`). No Docker needed; this is the
+  run the `#[ignore]`d tests of `dsp_tck.rs`, `dps_tck.rs` and
+  `edc_exchange.rs`). No Docker needed; this is the
   fast, always-on gate.
 - **`dsp-tck`** — the DSP TCK conformance test described above, on
   `ubuntu-latest` (Docker preinstalled). Gating, not `allow-failure` — an
