@@ -939,7 +939,8 @@ pub async fn get<P: Process>(
 }
 
 /// `POST …/negotiations/:consumerPid/offers`: a counter-offer, which waits
-/// for a decision.
+/// for a decision. The answer is the negotiation: EDC takes an offer
+/// answered without it for undelivered.
 pub async fn on_offer(
     State(state): App,
     Extension(caller): Caller,
@@ -959,16 +960,22 @@ pub async fn on_offer(
         Ok(offer) => {
             receive(
                 &state,
-                caller,
+                caller.clone(),
                 &pid,
                 &body,
-                |n: &mut ConsumerNegotiation| n.offered(offer).map_err(wrong_state),
+                |n: &mut ConsumerNegotiation| {
+                    n.offered(offer).map_err(wrong_state)?;
+                    Ok(())
+                },
             )
             .await
         }
         Err(refusal) => Err(refusal),
     };
-    answer::<ConsumerNegotiation>(&pid, result)
+    match result {
+        Ok(()) => get::<ConsumerNegotiation>(State(state), Extension(caller), Path(pid)).await,
+        refused => answer::<ConsumerNegotiation>(&pid, refused),
+    }
 }
 
 /// What an agreement led to.
@@ -1072,8 +1079,11 @@ pub async fn on_event(
                     "a Provider only sends the event FINALIZED".to_string(),
                 ));
             }
-            n.transition(NegotiationState::Finalized)
-                .map_err(wrong_state)?;
+            // The Provider repeats a message whose answer it did not get.
+            if n.state != NegotiationState::Finalized {
+                n.transition(NegotiationState::Finalized)
+                    .map_err(wrong_state)?;
+            }
             n.error = None;
             Ok(())
         },
@@ -1207,8 +1217,10 @@ pub async fn on_suspension(
         &pid,
         &body,
         move |t: &mut ConsumerTransfer| {
-            t.transition(TransferState::Suspended)
-                .map_err(wrong_state)?;
+            if t.state != TransferState::Suspended {
+                t.transition(TransferState::Suspended)
+                    .map_err(wrong_state)?;
+            }
             addresses.forget(&id);
             Ok(t.clone())
         },
@@ -1238,8 +1250,10 @@ pub async fn on_completion(
         &pid,
         &body,
         move |t: &mut ConsumerTransfer| {
-            t.transition(TransferState::Completed)
-                .map_err(wrong_state)?;
+            if t.state != TransferState::Completed {
+                t.transition(TransferState::Completed)
+                    .map_err(wrong_state)?;
+            }
             addresses.forget(&id);
             Ok(())
         },

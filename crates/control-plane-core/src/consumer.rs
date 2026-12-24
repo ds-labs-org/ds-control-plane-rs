@@ -64,8 +64,18 @@ impl ConsumerNegotiation {
         Ok(())
     }
 
-    /// The Provider made a counter-offer.
+    /// The Provider made a counter-offer. The same one again, while it
+    /// waits or once it is accepted, changes nothing: the Provider repeats
+    /// it if it did not get the answer.
     pub fn offered(&mut self, offer: Offer) -> Result<(), NegotiationError> {
+        let repeated = match self.state {
+            NegotiationState::Offered => self.counter_offer.as_ref() == Some(&offer),
+            NegotiationState::Accepted => self.offer == offer,
+            _ => false,
+        };
+        if repeated {
+            return Ok(());
+        }
         self.transition(NegotiationState::Offered)?;
         self.counter_offer = Some(offer);
         Ok(())
