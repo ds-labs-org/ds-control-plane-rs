@@ -24,8 +24,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::middleware;
 use axum::routing::{get, post};
-use axum::{Json, middleware};
 
 use control_plane_core::consumer::{ConsumerNegotiation, ConsumerTransfer};
 use control_plane_graph::ControlPlaneGraph;
@@ -211,25 +211,16 @@ pub async fn build_with_listener(
             state.clone(),
             auth::authenticate_provider,
         ));
-    let mut public_routes = Router::new().route(
+    let public_routes = Router::new().route(
         "/.well-known/dspace-version",
         get(metadata::well_known_version),
     );
     match &state.dcp {
-        Some(dcp) => {
-            // The path this connector's did:web resolves to.
-            let path = control_plane_dcp::did_web_path(dcp.did())
-                .map_err(|e| anyhow::anyhow!("DCP_DID: {e}"))?;
-            let document = dcp.identity().did_document();
-            tracing::info!(did = %dcp.did(), %path, "DCP authentication on: serving the DID document");
-            public_routes = public_routes.route(
-                &path,
-                get(move || {
-                    let document = document.clone();
-                    async move { Json(document) }
-                }),
-            );
-        }
+        Some(dcp) => tracing::info!(
+            did = %dcp.did(),
+            token_service = %dcp.config().sts.token_url,
+            "DCP authentication on"
+        ),
         None => tracing::warn!(
             "DCP is not configured (no DCP_DID): the DSP catalog, negotiation and transfer endpoints are UNAUTHENTICATED"
         ),

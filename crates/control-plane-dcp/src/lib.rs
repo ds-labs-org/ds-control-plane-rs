@@ -10,7 +10,8 @@
 //! finds its `CredentialService`, queries
 //! `{endpoint}/presentations/query` with a token of the control plane's own
 //! (`aud` the Consumer's DID, the Consumer's access token forwarded as its
-//! `token` claim), and verifies the presentation and every credential in
+//! `token` claim; every token of its own comes from the participant's token
+//! service, [`StsConfig`]), and verifies the presentation and every credential in
 //! it. [`Dcp::authenticate`] does both with the configured scopes.
 //!
 //! Every outbound destination is checked against [`OutboundPolicy`] before
@@ -21,18 +22,17 @@
 //! validation}.rs`, `SeenJtiCache`), whose Credential Service this verifier
 //! interoperates with; it depends only on `ds-dcp-core-rs`.
 
-mod identity;
 mod jti;
 mod outbound;
+mod sts;
 mod verify;
 
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-pub use identity::{Identity, TOKEN_TTL_SECS, did_web_path};
 pub use jti::{DEFAULT_JTI_CAPACITY, SeenJtiCache};
 pub use outbound::{OutboundError, OutboundPolicy, did_web_host};
+pub use sts::{Access, StsConfig};
 pub use verify::{
     CredentialClaims, VerifiedCredential, VerifiedToken, check_credential_claims,
     credential_type_of_scope,
@@ -49,17 +49,20 @@ pub const OUTBOUND_TIMEOUT: Duration = Duration::from_secs(10);
 /// The verifier's configuration.
 #[derive(Debug, Clone)]
 pub struct DcpConfig {
-    /// This connector's own `did:web` DID: the `aud` incoming tokens must
-    /// name, and the `iss` of the tokens it mints.
+    /// This participant's own `did:web` DID: the `aud` incoming tokens must
+    /// name, and the `iss` of the tokens it sends. Its identity hub holds
+    /// the key and serves the DID document.
     pub did: String,
-    /// A P-256 private key (PKCS#8 or SEC1 PEM, or an EC JWK). `None`
-    /// generates a fresh key at startup.
-    pub key_file: Option<PathBuf>,
+    /// The hub's token service.
+    pub sts: StsConfig,
     /// Issuer DIDs whose credentials are accepted. Empty trusts nobody.
     pub trusted_issuers: Vec<String>,
     /// The scopes a counterparty must present credentials for, each
     /// `org.eclipse.dspace.dcp.vc.type:<Type>[:<suffix>]`.
     pub required_scopes: Vec<String>,
+    /// The scopes of its own credentials every message lets its receiver
+    /// read.
+    pub presented_scopes: Vec<String>,
     /// Hosts the verifier may contact (counterparty DIDs and Credential
     /// Services). The hosts of [`Self::trusted_issuers`] are added.
     pub allowed_hosts: Vec<String>,
@@ -69,14 +72,16 @@ pub struct DcpConfig {
 }
 
 impl DcpConfig {
-    /// `did` with the defaults: a generated key, no trusted issuer, the
-    /// [`DEFAULT_REQUIRED_SCOPE`], no allowed host, `https` only.
-    pub fn new(did: impl Into<String>) -> Self {
+    /// `did` with the defaults: no trusted issuer, the
+    /// [`DEFAULT_REQUIRED_SCOPE`] required and presented, no allowed host,
+    /// `https` only.
+    pub fn new(did: impl Into<String>, sts: StsConfig) -> Self {
         Self {
             did: did.into(),
-            key_file: None,
+            sts,
             trusted_issuers: Vec::new(),
             required_scopes: vec![DEFAULT_REQUIRED_SCOPE.to_string()],
+            presented_scopes: vec![DEFAULT_REQUIRED_SCOPE.to_string()],
             allowed_hosts: Vec::new(),
             insecure_http: false,
         }
@@ -87,8 +92,8 @@ impl DcpConfig {
 pub enum DcpError {
     #[error("invalid DCP configuration: {0}")]
     Config(String),
-    #[error("cannot load the DCP signing key: {0}")]
-    Key(String),
+    #[error("no token from this participant's own token service: {0}")]
+    TokenService(String),
     #[error("missing or malformed Authorization: Bearer header")]
     MissingToken,
     #[error("malformed token: {0}")]
@@ -133,11 +138,9 @@ pub enum DcpError {
     MissingCredentialType(String),
 }
 
-/// The verifier: this connector's identity plus everything needed to check
-/// a counterparty.
+/// Everything needed to check a counterparty and to be checked by it.
 pub struct Dcp {
     config: DcpConfig,
-    identity: Identity,
     required_types: Vec<String>,
     http: reqwest::Client,
     outbound: OutboundPolicy,
@@ -145,10 +148,36 @@ pub struct Dcp {
 }
 
 impl Dcp {
-    /// Checks `config` and loads (or, without a key file, generates with a
-    /// warning) the signing key.
+    /// Checks `config`. The token service is not asked for anything yet.
     pub fn new(config: DcpConfig) -> Result<Self, DcpError> {
-        did_web_path(&config.did).map_err(DcpError::Config)?;
+        if did_web_host(&config.did).is_none() {
+            return Err(DcpError::Config(format!(
+                "{} is not a did:web DID",
+                config.did
+            )));
+        }
+        let token_url = reqwest::Url::parse(&config.sts.token_url)
+            .map_err(|e| DcpError::Config(format!("the token service's URL: {e}")))?;
+        match token_url.scheme() {
+            "https" => {}
+            "http" if config.insecure_http => {}
+            "http" => tracing::warn!(
+                url = %token_url,
+                "the client secret goes to the token service over plain http: use a network only the two share"
+            ),
+            other => {
+                return Err(DcpError::Config(format!(
+                    "the token service's URL can't be {other}"
+                )));
+            }
+        }
+        // A token without an access token is refused by EDC and by this
+        // connector.
+        if config.presented_scopes.is_empty() {
+            return Err(DcpError::Config(
+                "at least one presented scope must be configured".to_string(),
+            ));
+        }
         if config.required_scopes.is_empty() {
             return Err(DcpError::Config(
                 "at least one required scope must be configured".to_string(),
@@ -172,16 +201,6 @@ impl Dcp {
                 )));
             }
         }
-        let identity = match &config.key_file {
-            Some(path) => Identity::from_key_file(config.did.clone(), path)?,
-            None => {
-                tracing::warn!(
-                    did = %config.did,
-                    "no DCP key file configured: generated a signing key that lasts until this process exits"
-                );
-                Identity::generate(config.did.clone())
-            }
-        };
         let outbound = OutboundPolicy::new(
             config.allowed_hosts.iter().cloned().chain(
                 config
@@ -197,7 +216,6 @@ impl Dcp {
             .map_err(|e| DcpError::Config(e.to_string()))?;
         Ok(Self {
             config,
-            identity,
             required_types,
             http,
             outbound,
@@ -209,12 +227,8 @@ impl Dcp {
         &self.config
     }
 
-    pub fn identity(&self) -> &Identity {
-        &self.identity
-    }
-
     pub fn did(&self) -> &str {
-        self.identity.did()
+        &self.config.did
     }
 
     pub fn outbound(&self) -> &OutboundPolicy {
@@ -226,9 +240,19 @@ impl Dcp {
         &self.required_types
     }
 
-    /// A Self-Issued ID Token from this connector to `audience`.
-    pub fn mint_self_issued_token(&self, audience: &str, nested_token: Option<&str>) -> String {
-        self.identity.mint_self_issued_token(audience, nested_token)
+    /// A new Self-Issued ID Token of this participant to `audience`, from
+    /// its token service. It is good for one message: receivers refuse a
+    /// token they have seen.
+    pub async fn token(&self, audience: &str, access: Access<'_>) -> Result<String, DcpError> {
+        sts::request_token(&self.http, &self.config.sts, self.did(), audience, access).await
+    }
+
+    /// The token for a DSP message to `audience`: it lets the receiver read
+    /// this participant's credentials, within
+    /// [`DcpConfig::presented_scopes`].
+    pub async fn message_token(&self, audience: &str) -> Result<String, DcpError> {
+        self.token(audience, Access::Grant(&self.config.presented_scopes))
+            .await
     }
 
     /// [`Self::verify_self_issued_token`] then [`Self::verify_credentials`]

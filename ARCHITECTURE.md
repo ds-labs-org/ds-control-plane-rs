@@ -204,7 +204,7 @@ access token for its own Credential Service, is required too.
 **Credentials.** `Dcp::verify_credentials` takes the `CredentialService`
 endpoint from the Consumer's DID document (on the allow-list, `https`
 unless `DCP_INSECURE_HTTP`), and sends `POST {endpoint}/presentations/query`
-with `Authorization: Bearer <the control plane's own SI token>` (`iss` =
+with `Authorization: Bearer <an SI token of this participant>` (`iss` =
 `sub` = its DID, `aud` the Consumer's DID, the Consumer's access token
 forwarded as is as `token`) and a `PresentationQueryMessage` with the
 required `scope`. The message carries `type`, not `@type` as
@@ -229,16 +229,44 @@ on every catalog, negotiation and transfer route runs both checks before
 the body is read; a failure is a 401 with the protocol's own error body
 (`CatalogError`, `ContractNegotiationError` with the path's
 `providerPid` or a minted one, `TransferError`) and
-`WWW-Authenticate: Bearer`. `/.well-known/dspace-version` and the DID
-document are public. The control plane's DID document (one
-`JsonWebKey2020` P-256 key under `authentication`, `assertionMethod` and
-`capabilityInvocation`, no services) is served at the path its did:web
-resolves to. Its key comes from `DCP_KEY_FILE` (PKCS#8 or SEC1 PEM, or a
-JWK) or is generated at startup with a warning.
+`WWW-Authenticate: Bearer`. `/.well-known/dspace-version` is public. If
+this participant's own token service fails, the caller can't be checked:
+that is a 503, so that it tries again.
+
+**Its own tokens** (2026-12-24, `crates/control-plane-dcp/src/sts.rs`). A
+participant has one DID, whose key and credentials are in its identity hub.
+The control plane has no key: it asks the hub's token service for each
+token, with a client id and a secret. Until this date it had a DID and a key
+of its own, and so no credentials; nobody with DCP on could accept its
+requests.
+
+- Every message it sends, callbacks to a Consumer included, carries a new
+  token with an access token to the credentials in `DCP_PRESENTED_SCOPES`.
+- The query for a counterparty's credentials passes on the access token that
+  counterparty sent.
+- A token of another DID than `DCP_DID` is refused here, with a message that
+  names both.
+- If the token service fails, the message is tried again for up to 8
+  seconds, like one the other side answers with a 503.
+
+This follows EDC 1.0.0, read at its `v1.0.0` tag:
+
+| | EDC Connector |
+|---|---|
+| The token's issuer must be the holder of the presentation | `DcpIdentityService.java:176`, `215-226` |
+| A message without an access token is refused, whichever it is | `DcpCoreExtension.java:211` |
+| The control plane has a token URL, a client id and a secret | `StsRemoteClientExtension.java:37-42` |
+| The form it sends | `RemoteSecureTokenService.java:37-86` |
+| 503 when its own token can't be had | `DefaultPresentationRequestService.java:65-70`, `ProtocolTokenValidatorImpl.java:79-83` |
+| The agreement's `assigner` is the DID in the provider's token | `ContractValidationServiceImpl.java:136` |
+
+EDC can also sign in the control plane, with a key from its vault
+(`SignatureSecureTokenService`), still as the participant's one DID. That is
+not offered here: the key would be in two places.
 
 **Binding.** The authenticated DID is stored on the negotiation and on
 the transfer (`dscp:participantDid` in the runtime graph). The
-Agreement's `assignee` is that DID. Every later message on a negotiation
+Agreement's `assignee` is that DID, its `assigner` this participant's. Every later message on a negotiation
 (GET, events, verification, counter-request, termination) and on a
 transfer (GET, start, completion, suspension, termination) must come
 from the same participant, checked inside the same store write, or it is
@@ -247,22 +275,24 @@ request needs a finalized agreement whose `assignee` is the caller: 403
 `TransferError` otherwise (400 as before when there is no finalized
 agreement with that id). A record made with DCP off is bound to no one,
 so once DCP is on nobody may use it. Callbacks to the Consumer carry
-`Authorization: Bearer <SI token of the control plane, aud the
-participant's DID>`, fresh per request, also when `negotiation::resume`
+`Authorization: Bearer <SI token of this participant, aud the
+counterparty's DID>`, fresh per request, also when `negotiation::resume`
 sends them after a restart. With DCP off none of this applies and
 behaviour is as before.
 
 **Tests.** `crates/control-plane-dcp/src/tests.rs` (token checks against
-a stand-in did:web server, outbound policy, jti cache, key loading,
+a stand-in did:web server, outbound policy, jti cache, token service,
 credential claim checks) and `crates/control-plane-http/tests/dcp_auth.rs`
 (stand-in consumer DID, Credential Service checking the control plane's
 token as the hub does, callback receiver and issuers on loopback: each
 401 case, the full flow to FINALIZED and a 201 transfer, the 403s for
-another participant, callbacks' tokens, resume, DCP off).
+another participant, callbacks' tokens, resume, DCP off, and two control
+planes negotiating with each other). One more test there, not in CI, does the
+last with two real `ds-identity-hub-rs` processes (see its doc); it needs a
+hub whose token service signs as the participant.
 
-**Known gaps.** Not run against a real `ds-identity-hub-rs` or EDC
-deployment, only against stand-ins that mirror the hub's checks and
-shapes. Only `did:web`. Only JWT VCs and VPs (VC data model 1.1 `vc`/`vp`
+**Known gaps.** Not run with DCP against EDC. A Consumer here checks who
+the Provider is, not its credentials. Only `did:web`. Only JWT VCs and VPs (VC data model 1.1 `vc`/`vp`
 claims; no VC data model 2.0 / JOSE-COSE envelopes, no Linked Data
 proofs). Only `scope`, no `presentationDefinition`. No revocation or
 status list checks (`credentialStatus` is ignored). No trust registry: a
@@ -271,10 +301,7 @@ trusted issuer is trusted for every credential type. A DID document's
 it), and VP/VC keys need only be in `verificationMethod`, not under
 `assertionMethod`. Nothing is cached: each DSP request resolves the
 Consumer's DID, queries its Credential Service and resolves each issuer's
-DID. The control plane offers no Credential Service of its own, so its
-callbacks and its requests as a consumer carry no `token` claim. **A
-provider that asks for credentials, this one included, therefore refuses
-its requests**: with DCP on, the consumer role is not usable yet. The
+DID, and each message sent asks for a token. The
 jti cache is in memory and capped, so it forgets on restart.
 
 ## The consumer role

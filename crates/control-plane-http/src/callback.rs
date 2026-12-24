@@ -10,8 +10,9 @@
 //! The callback address comes from the Consumer's own request, so this
 //! client never follows redirects and gives up after [`TIMEOUT`]. With DCP
 //! on, each callback carries `Authorization: Bearer <token>`, a
-//! Self-Issued ID Token this connector mints for the negotiation's
-//! authenticated participant (`aud` its DID), so the Consumer can
+//! Self-Issued ID Token from this participant's token service for the
+//! negotiation's authenticated participant (`aud` its DID), with an access
+//! token to this participant's credentials, so the Consumer can
 //! authenticate the Provider in turn.
 
 use std::sync::Arc;
@@ -46,6 +47,8 @@ pub enum CallbackError {
     Request(#[from] reqwest::Error),
     #[error("the other participant answered {0}")]
     Status(reqwest::StatusCode),
+    #[error(transparent)]
+    Token(#[from] control_plane_dcp::DcpError),
     #[error("{0}")]
     Unusable(String),
 }
@@ -85,7 +88,7 @@ pub struct Callbacks {
 
 impl Callbacks {
     /// With `dcp`, callbacks to a negotiation bound to a participant carry
-    /// a token minted for it.
+    /// a token for it.
     pub fn new(dcp: Option<Arc<Dcp>>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
@@ -191,7 +194,8 @@ impl Callbacks {
     /// A 503 is not a refusal: EDC answers it to a message that arrives
     /// before it has recorded that its own previous one was delivered. So
     /// the message is sent again, with a new token since EDC takes each
-    /// only once.
+    /// only once. The same if this participant's own token service has no
+    /// token for it right now.
     pub async fn post(
         &self,
         participant: Option<&str>,
@@ -200,7 +204,10 @@ impl Callbacks {
     ) -> Result<(), CallbackError> {
         for delay in NOT_YET {
             match self.exchange(participant, url, body).await {
-                Err(CallbackError::Status(reqwest::StatusCode::SERVICE_UNAVAILABLE)) => {
+                Err(
+                    CallbackError::Status(reqwest::StatusCode::SERVICE_UNAVAILABLE)
+                    | CallbackError::Token(_),
+                ) => {
                     tokio::time::sleep(delay).await;
                 }
                 answer => return answer.map(|_| ()),
@@ -242,7 +249,7 @@ impl Callbacks {
     ) -> Result<reqwest::Response, CallbackError> {
         let mut request = self.client.post(url).json(body);
         if let (Some(dcp), Some(participant)) = (&self.dcp, participant) {
-            request = request.bearer_auth(dcp.mint_self_issued_token(participant, None));
+            request = request.bearer_auth(dcp.message_token(participant).await?);
         }
         let response = request.send().await?;
         if response.status().is_success() {

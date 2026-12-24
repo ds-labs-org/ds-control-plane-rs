@@ -7,8 +7,11 @@
 //! (`CatalogError`, `ContractNegotiationError`, `TransferError`). The
 //! authenticated DID reaches the handler as [`Participant`]. With DCP off,
 //! every request passes as `Participant(None)` and the `Authorization`
-//! header is ignored. `/.well-known/dspace-version` and the DID document
-//! are not behind it.
+//! header is ignored. `/.well-known/dspace-version` is not behind it.
+//!
+//! If this participant's own token service fails, the caller can't be
+//! checked but has done nothing wrong: that is a 503, which tells it to try
+//! again.
 //!
 //! The callback routes of the Consumer role are behind
 //! [`authenticate_provider`], which asks for the token only. A message there
@@ -97,21 +100,36 @@ fn unauthenticated(
     error: &DcpError,
 ) -> Response {
     let path = request.uri().path();
-    tracing::info!(%path, %error, "DCP authentication failed");
+    match error {
+        DcpError::TokenService(_) => {
+            tracing::warn!(%path, %error, "cannot authenticate the caller")
+        }
+        _ => tracing::info!(%path, %error, "DCP authentication failed"),
+    }
     let provider_pid = params.ok().and_then(|p| {
         p.iter()
             .find(|(name, _)| *name == "provider_pid")
             .map(|(_, v)| v.to_string())
     });
-    unauthorized(state, path, provider_pid, error.to_string())
+    let (status, reason) = match error {
+        // The details are this participant's own business.
+        DcpError::TokenService(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the caller cannot be authenticated right now".to_string(),
+        ),
+        _ => (StatusCode::UNAUTHORIZED, error.to_string()),
+    };
+    refuse(state, path, provider_pid, status, reason)
 }
 
-fn unauthorized(
+fn refuse(
     state: &AppState,
     path: &str,
     provider_pid: Option<String>,
+    status: StatusCode,
     reason: String,
 ) -> Response {
+    let code = status.as_str();
     let path = path.strip_prefix(&state.config.dsp_path).unwrap_or(path);
     let path = path
         .strip_prefix(crate::consumer::CALLBACK_PATH)
@@ -124,19 +142,21 @@ fn unauthorized(
         Json(ContractNegotiationError::new(
             Some(pid()),
             None,
-            "401",
+            code,
             reason,
         ))
         .into_response()
     } else if path.starts_with("/transfers") {
-        Json(TransferErrorMessage::new(Some(pid()), None, "401", reason)).into_response()
+        Json(TransferErrorMessage::new(Some(pid()), None, code, reason)).into_response()
     } else {
-        Json(CatalogError::new("401", reason)).into_response()
+        Json(CatalogError::new(code, reason)).into_response()
     };
-    *response.status_mut() = StatusCode::UNAUTHORIZED;
-    response
-        .headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    *response.status_mut() = status;
+    if status == StatusCode::UNAUTHORIZED {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
     response
 }
 
