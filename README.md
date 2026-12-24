@@ -66,7 +66,7 @@ a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
 - **Consumer role**: optional. A management API for this participant's own
   systems reads other participants' catalogs, negotiates with them and
   requests transfers. An agreement is verified only if it is what was asked
-  for. With DCP on it does not work yet against a provider that asks for
+  for. With DCP on, its requests let the provider check this participant's
   credentials. See "The consumer role" in `ARCHITECTURE.md`.
 
 ## Layout
@@ -128,12 +128,18 @@ DCP authentication is configured with:
 
 | Variable | Meaning |
 |---|---|
-| `DCP_DID` | This connector's `did:web` DID. Unset: DCP is off and the DSP endpoints are unauthenticated. Its DID document is served, without a token, at the path the DID resolves to (`did:web:cp.example.com:dsp` -> `/dsp/did.json`, `did:web:cp.example.com` -> `/.well-known/did.json`). |
-| `DCP_KEY_FILE` | Its P-256 private key: a PKCS#8 or SEC1 PEM, or an EC JWK with `d`. Unset: a key is generated at startup, with a warning (it changes on every restart). |
+| `DCP_DID` | This participant's `did:web` DID: **the one of its identity hub**, which holds its key and credentials and serves its DID document. It also replaces `AGENT_ID` as the participant's identity in the catalog and in agreements. Unset: DCP is off and the DSP endpoints are unauthenticated. |
+| `DCP_STS_URL` | The hub's token service, such as `https://hub.example.com/sts/token` (`ds-identity-hub-rs`, or EDC's Identity Hub). Required with `DCP_DID`, as are the next two. Use `https`, or a network only the two share: the secret is sent to it. |
+| `DCP_STS_CLIENT_ID` | The client id the hub knows this control plane by. |
+| `DCP_STS_CLIENT_SECRET` | Its secret. Whoever has it can act as this participant. |
+| `DCP_PRESENTED_SCOPES` | Which of this participant's own credentials the receiver of its messages may read, in the same form as the required scopes. Default: the required ones. |
 | `DCP_TRUSTED_ISSUERS` | Comma-separated issuer DIDs whose credentials are accepted. Unset or empty trusts nobody, so every request is refused. |
 | `DCP_REQUIRED_SCOPES` | Scopes the counterparty must present credentials for, comma- or space-separated, each `org.eclipse.dspace.dcp.vc.type:<Type>[:<suffix>]`. Default `org.eclipse.dspace.dcp.vc.type:MembershipCredential:read`. |
 | `DCP_ALLOWED_HOSTS` | Comma-separated hosts the verifier may contact to resolve counterparty DIDs and query their Credential Services (the trusted issuers' hosts are added). Unset allows none. |
 | `DCP_INSECURE_HTTP` | `true` resolves `did:web` over `http` and accepts `http` Credential Services. Tests and local setups only. |
+
+`DCP_KEY_FILE` is gone, and startup stops if it is still set: a control
+plane with a key and a DID of its own has no credentials to show.
 
 Setting any other `DCP_*` variable without `DCP_DID`, or an unusable
 value, stops startup rather than silently running unauthenticated.
