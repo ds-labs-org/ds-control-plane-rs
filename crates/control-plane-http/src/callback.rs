@@ -30,6 +30,16 @@ use control_plane_core::transfer::TransferProcess;
 /// How long one callback may take before this Provider gives up on it.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long to wait before sending a message again that the other side
+/// can't process yet, attempt by attempt.
+const NOT_YET: [Duration; 5] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
 #[derive(Debug, thiserror::Error)]
 pub enum CallbackError {
     #[error("callback request failed: {0}")]
@@ -177,16 +187,32 @@ impl Callbacks {
     }
 
     /// Posts `body` to `url` as this connector, to `participant`.
+    ///
+    /// A 503 is not a refusal: EDC answers it to a message that arrives
+    /// before it has recorded that its own previous one was delivered. So
+    /// the message is sent again, with a new token since EDC takes each
+    /// only once.
     pub async fn post(
         &self,
         participant: Option<&str>,
         url: &str,
         body: &impl serde::Serialize,
     ) -> Result<(), CallbackError> {
+        for delay in NOT_YET {
+            match self.exchange(participant, url, body).await {
+                Err(CallbackError::Status(reqwest::StatusCode::SERVICE_UNAVAILABLE)) => {
+                    tokio::time::sleep(delay).await;
+                }
+                answer => return answer.map(|_| ()),
+            }
+        }
         self.exchange(participant, url, body).await.map(|_| ())
     }
 
-    /// [`Self::post`], and returns the JSON answer, of at most `max` bytes.
+    /// Posts `body` once and returns the JSON answer, of at most `max`
+    /// bytes. A 503 is not tried again: a gateway may answer it for a
+    /// request that did arrive, and one that starts a process would start
+    /// two.
     pub async fn request(
         &self,
         participant: Option<&str>,
