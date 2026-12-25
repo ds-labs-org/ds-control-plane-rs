@@ -214,15 +214,40 @@ answer (at most 1 MiB, no redirects, 10 s timeout) must hold at least one
 JWT VP, and every one is checked: signed by a key of the Consumer's DID
 document, `iss` the Consumer, `aud` the control plane, not expired, its
 `holder` (if any) the Consumer. Every JWT VC in it is checked too, and
-one failing fails the request: its issuer (`iss`, agreeing with
-`vc.issuer`) on `DCP_TRUSTED_ISSUERS` before its DID is resolved (an
+one failing fails the request: its issuer (`issuer`, agreeing with
+`iss`) on `DCP_TRUSTED_ISSUERS` before its DID is resolved (an
 empty list trusts nobody), its signature by a key of the issuer's DID
 document, its subject (`sub` and `credentialSubject.id`) the Consumer,
-not expired (`exp`, `expirationDate`), already valid (`nbf`,
-`issuanceDate`, `validFrom`). Each required scope
+not expired (`exp`, `validUntil`, `expirationDate`), already valid (`nbf`,
+`validFrom`, `issuanceDate`), and not revoked (below). Each required scope
 `org.eclipse.dspace.dcp.vc.type:<Type>[:<suffix>]` needs a verified
 credential of type `<Type>`. The hosts of trusted issuers are added to
 `DCP_ALLOWED_HOSTS`; counterparties' hosts must be listed.
+
+**Data models** (2026-12-25). Both DCP profiles are accepted, each
+presentation holding credentials of its own data model only:
+
+- `vc20-bssl/jwt`, VC Data Model 2.0: the JWT's payload is the credential or
+  presentation, and a presentation holds each credential as an
+  `EnvelopedVerifiableCredential`. EDC's hub by default puts the presentation
+  in a second signed JWT, an `EnvelopedVerifiablePresentation`; both JWTs are
+  then checked in full.
+- `vc11-sl2021/jwt`, VC 1.1 (`vc`/`vp` claims): legacy, behind the `vc11` Cargo
+  feature, on by default. Without it these are refused, and so are
+  `StatusList2021` entries.
+
+**Revocation** (2026-12-25, `src/status.rs`). Each `credentialStatus` entry
+(`BitstringStatusListEntry` or `StatusList2021Entry`) is looked up in the list
+it names. The list is a credential too: from a trusted issuer, signed, valid
+now, and for the same purpose. Its URL must be `https` (unless
+`DCP_INSECURE_HTTP`) on an allowed host, which the trusted issuers' hosts are.
+Any set bit refuses the credential, whatever the purpose. As in EDC, so does a
+status that can't be determined: a list that can't be read, an unknown entry
+type, a `statusSize` other than 1, an index outside the list, a Bitstring list
+under 131072 bits. A list is read up to 4 MiB, and 8 MiB decompressed. So
+**while an issuer's list is unreachable, holders of its credentials are
+refused**, as they already were while its DID document was. A credential
+without a `credentialStatus` can't be revoked, and is accepted.
 
 **Where it applies.** A route layer (`crates/control-plane-http/src/auth.rs`)
 on every catalog, negotiation and transfer route runs both checks before
@@ -293,16 +318,15 @@ hub whose token service signs as the participant.
 
 **Known gaps.** A transfer with EDC has not been run with DCP on (the
 negotiation has, see "Exchanges with EDC 1.0.0"). A Consumer here checks who
-the Provider is, not its credentials. Only `did:web`. Only JWT VCs and VPs (VC data model 1.1 `vc`/`vp`
-claims; no VC data model 2.0 / JOSE-COSE envelopes, no Linked Data
-proofs). Only `scope`, no `presentationDefinition`. No revocation or
-status list checks (`credentialStatus` is ignored). No trust registry: a
+the Provider is, not its credentials. Only `did:web`. Only JWT VCs and VPs, no Linked Data proofs. Only `scope`, no
+`presentationDefinition`. No trust registry: a
 trusted issuer is trusted for every credential type. A DID document's
 `id` is not compared with the DID (`dcp_core::DidDocument` does not read
 it), and VP/VC keys need only be in `verificationMethod`, not under
 `assertionMethod`. Nothing is cached: each DSP request resolves the
-Consumer's DID, queries its Credential Service and resolves each issuer's
-DID, and each message sent asks for a token. The
+Consumer's DID, queries its Credential Service, and resolves the DID and
+fetches the status list of each credential's issuer (so a revocation counts from
+the next request; EDC caches lists), and each message sent asks for a token. The
 jti cache is in memory and capped, so it forgets on restart.
 
 ## The consumer role
@@ -648,16 +672,17 @@ It found two defects the TCK does not see, both fixed: EDC's 503 was taken
 for a refusal, and an offer was answered without the negotiation in the
 body, which EDC takes for a failed delivery.
 
-**With DCP on** (2026-12-24), `edc_and_this_control_plane_negotiate_with_dcp`
-in `dcp_auth.rs` runs EDC's control plane as released on Maven Central
+**With DCP on** (2026-12-25), `edc_and_this_control_plane_negotiate_with_vc_2_0`
+and `..._with_vc_1_1` in `dcp_auth.rs` run EDC's control plane as released on Maven Central
 (`tests/edc-dcp-connector`), with no test extension and no proxy. Each side
 has its own `ds-identity-hub-rs`, which holds its key and credentials and
-signs its tokens. Without a credential each refuses the other; with one, each
+signs its tokens; a third hub issues the credentials, whose revocation lists
+both sides read. Without a credential each refuses the other; with one, each
 negotiates as the consumer to `FINALIZED`, and the agreement names both DIDs.
 Not in CI either.
 
-It showed what EDC asks of a VC 1.1 credential: a date (`issuanceDate`, or
-the token's `nbf`), and a `credentialSubject` with at least one claim besides
+It showed what EDC asks of a credential: a date (`validFrom`; in VC 1.1
+`issuanceDate`, or the token's `nbf`), and a `credentialSubject` with at least one claim besides
 its `id`. A credential without them is a 401.
 
 Not covered: transfers with DCP on, EDC's data plane, resuming a transfer. EDC

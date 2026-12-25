@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use dcp_core::{DcpKeyPair, now_secs, sign_jws};
 use serde_json::{Value, json};
 
+#[cfg(feature = "vc11")]
+use crate::check_credential_claims;
 use crate::{
     Access, Dcp, DcpConfig, DcpError, OutboundPolicy, SeenJtiCache, StsConfig,
-    check_credential_claims, credential_type_of_scope,
+    credential_type_of_scope,
 };
 
 // ---- outbound policy ----
@@ -353,6 +355,7 @@ async fn a_did_outside_the_allow_list_is_never_resolved() {
 
 // ---- credential claims ----
 
+#[cfg(feature = "vc11")]
 fn vc(issuer: &str, subject: &str, types: &[&str]) -> Value {
     let mut all = vec!["VerifiableCredential"];
     all.extend_from_slice(types);
@@ -370,6 +373,7 @@ fn vc(issuer: &str, subject: &str, types: &[&str]) -> Value {
     })
 }
 
+#[cfg(feature = "vc11")]
 #[test]
 fn credential_claims_name_issuer_and_types() {
     let claims = check_credential_claims(
@@ -385,6 +389,7 @@ fn credential_claims_name_issuer_and_types() {
     );
 }
 
+#[cfg(feature = "vc11")]
 #[test]
 fn credential_claims_are_checked() {
     let now = now_secs();

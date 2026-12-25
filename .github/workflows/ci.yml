@@ -38,6 +38,14 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      # VC 1.1 is legacy, behind the default `vc11` feature. `--workspace`
+      # would turn it back on.
+      - name: Run clippy (without VC 1.1)
+        run: cargo clippy -p control-plane-dcp -p control-plane-http --all-targets --no-default-features -- -D warnings
+
+      - name: Run tests (without VC 1.1)
+        run: cargo test -p control-plane-dcp -p control-plane-http --no-default-features
+
   dsp-tck:
     name: Dataspace Protocol TCK (documented scope)
     runs-on: ubuntu-latest

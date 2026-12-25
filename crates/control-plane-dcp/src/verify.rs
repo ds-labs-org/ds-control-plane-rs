@@ -46,9 +46,61 @@ pub struct VerifiedCredential {
     pub claims: Value,
 }
 
+/// `@context` of VC Data Model 2.0.
+const VC2_CONTEXT: &str = "https://www.w3.org/ns/credentials/v2";
+
+/// The data model of a credential or presentation, one per DCP profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataModel {
+    /// `vc11-sl2021/jwt`: the object is the JWT's `vc` or `vp` claim.
+    #[cfg(feature = "vc11")]
+    V1_1,
+    /// `vc20-bssl/jwt`: the JWT's payload is the object (VC-JOSE-COSE).
+    V2_0,
+}
+
+impl DataModel {
+    /// The data model of `payload`, whose object VC 1.1 has in `claim`. As in
+    /// EDC, one that could be either is neither.
+    fn of(payload: &Value, claim: &str) -> Result<Self, String> {
+        let is_vc2 = match payload.get("@context") {
+            Some(Value::Array(contexts)) => contexts.iter().any(|c| c == VC2_CONTEXT),
+            context => context.is_some_and(|c| c == VC2_CONTEXT),
+        };
+        match (is_vc2, payload.get(claim)) {
+            (true, None) => Ok(Self::V2_0),
+            #[cfg(feature = "vc11")]
+            (false, Some(Value::Object(_))) => Ok(Self::V1_1),
+            _ => Err("not of a supported data model".to_string()),
+        }
+    }
+
+    #[cfg_attr(not(feature = "vc11"), allow(unused_variables))]
+    fn object<'a>(self, payload: &'a Value, claim: &str) -> &'a Value {
+        match self {
+            #[cfg(feature = "vc11")]
+            Self::V1_1 => &payload[claim],
+            Self::V2_0 => payload,
+        }
+    }
+}
+
+/// The payload of a credential whose signature, issuer and dates are good.
+pub(crate) struct IssuedCredential {
+    model: DataModel,
+    payload: Value,
+}
+
+impl IssuedCredential {
+    pub(crate) fn vc(&self) -> &Value {
+        self.model.object(&self.payload, "vc")
+    }
+}
+
 /// What [`check_credential_claims`] reads off a JWT VC payload.
 #[derive(Debug, Clone)]
 pub struct CredentialClaims {
+    pub data_model: DataModel,
     pub id: Option<String>,
     pub issuer: String,
     pub types: Vec<String>,
@@ -94,34 +146,24 @@ fn check_times(payload: &Value, now: u64) -> Result<(), DcpError> {
     Ok(())
 }
 
-/// Checks a JWT VC payload's claims, all but its signature and issuer
-/// trust: the subject (`sub` and `vc.credentialSubject.id`, every one
-/// present, at least one) is `participant`; it has not expired (`exp`,
-/// `vc.expirationDate`) and is already valid (`nbf`, `vc.issuanceDate`);
-/// `iss` and `vc.issuer` agree. Returns its issuer, types and id.
+/// Checks a JWT VC payload's claims, all but its signature, issuer trust and
+/// status: the subject (`sub` and `credentialSubject.id`, every one present,
+/// at least one) is `participant`; it has not expired (`exp`, `validUntil`,
+/// `expirationDate`) and is already valid (`nbf`, `validFrom`,
+/// `issuanceDate`); `iss` and `issuer` agree. Returns its data model, issuer,
+/// types and id.
 pub fn check_credential_claims(
     payload: &Value,
     participant: &str,
     now: u64,
 ) -> Result<CredentialClaims, DcpError> {
-    let invalid = |m: &str| DcpError::InvalidCredential(m.to_string());
-    let vc = payload
-        .get("vc")
-        .filter(|v| v.is_object())
-        .ok_or_else(|| invalid("the JWT has no `vc` claim"))?;
+    let claims = read_credential_claims(payload, now)?;
+    check_subject(payload, claims.data_model, participant)?;
+    Ok(claims)
+}
 
-    let vc_issuer = match vc.get("issuer") {
-        Some(Value::String(s)) => Some(s.as_str()),
-        Some(Value::Object(o)) => o.get("id").and_then(Value::as_str),
-        _ => None,
-    };
-    let issuer = match (str_claim(payload, "iss"), vc_issuer) {
-        (Some(a), Some(b)) if a != b => return Err(invalid("`iss` and `vc.issuer` differ")),
-        (Some(a), _) => a,
-        (None, Some(b)) => b,
-        (None, None) => return Err(invalid("the credential names no issuer")),
-    };
-
+fn check_subject(payload: &Value, model: DataModel, participant: &str) -> Result<(), DcpError> {
+    let vc = model.object(payload, "vc");
     let subject_ids: Vec<Option<&str>> = match vc.get("credentialSubject") {
         Some(Value::Array(subjects)) => subjects
             .iter()
@@ -134,9 +176,30 @@ pub fn check_credential_claims(
         .into_iter()
         .chain(subject_ids.iter().flatten().copied())
         .collect();
-    if subjects.is_empty() || subjects.iter().any(|s| *s != participant) {
+    // In VC 2.0 every subject must be the participant, by name.
+    let unnamed = model == DataModel::V2_0 && subject_ids.contains(&None);
+    if unnamed || subjects.is_empty() || subjects.iter().any(|s| *s != participant) {
         return Err(DcpError::CredentialSubjectMismatch);
     }
+    Ok(())
+}
+
+fn read_credential_claims(payload: &Value, now: u64) -> Result<CredentialClaims, DcpError> {
+    let invalid = |m: &str| DcpError::InvalidCredential(m.to_string());
+    let data_model = DataModel::of(payload, "vc").map_err(DcpError::InvalidCredential)?;
+    let vc = data_model.object(payload, "vc");
+
+    let vc_issuer = match vc.get("issuer") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Object(o)) => o.get("id").and_then(Value::as_str),
+        _ => None,
+    };
+    let issuer = match (str_claim(payload, "iss"), vc_issuer) {
+        (Some(a), Some(b)) if a != b => return Err(invalid("`iss` and `issuer` differ")),
+        (Some(a), _) => a,
+        (None, Some(b)) => b,
+        (None, None) => return Err(invalid("the credential names no issuer")),
+    };
 
     if let Some(exp) = payload.get("exp").and_then(Value::as_u64)
         && exp <= now
@@ -144,16 +207,16 @@ pub fn check_credential_claims(
         return Err(DcpError::CredentialExpired);
     }
     let date = |name: &str| -> Result<Option<u64>, DcpError> {
-        match vc.get(name).and_then(Value::as_str) {
-            None => Ok(None),
-            Some(s) => chrono::DateTime::parse_from_rfc3339(s)
-                .map(|d| Some(d.timestamp().max(0) as u64))
-                .map_err(|e| DcpError::InvalidCredential(format!("`{name}`: {e}"))),
-        }
+        let Some(value) = vc.get(name) else {
+            return Ok(None);
+        };
+        let date = value.as_str().unwrap_or_default();
+        chrono::DateTime::parse_from_rfc3339(date)
+            .map(|d| Some(d.timestamp().max(0) as u64))
+            .map_err(|e| DcpError::InvalidCredential(format!("`{name}`: {e}")))
     };
-    if let Some(expiration) = date("expirationDate")?
-        && expiration <= now
-    {
+    let ends = [date("expirationDate")?, date("validUntil")?];
+    if ends.into_iter().flatten().any(|end| end <= now) {
         return Err(DcpError::CredentialExpired);
     }
     let not_before = [
@@ -184,10 +247,43 @@ pub fn check_credential_claims(
         .or_else(|| str_claim(payload, "jti"))
         .map(String::from);
     Ok(CredentialClaims {
+        data_model,
         id,
         issuer: issuer.to_string(),
         types,
     })
+}
+
+/// The body of `response`, of at most `max` bytes.
+pub(crate) async fn read_limited(
+    mut response: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        body.extend_from_slice(&chunk);
+        if body.len() > max {
+            return Err("the answer is too large".to_string());
+        }
+    }
+    Ok(body)
+}
+
+/// The JWT in `object`, a JSON object of type `envelope` whose `id` is a data
+/// URL of `media_type` (VC-JOSE-COSE).
+fn enveloped<'a>(object: &'a Value, envelope: &str, media_type: &str) -> Option<&'a str> {
+    let id = str_claim(object, "id")?;
+    let jws = id.strip_prefix("data:")?.strip_prefix(media_type)?;
+    has_type(object, envelope)
+        .then(|| jws.strip_prefix(','))
+        .flatten()
+}
+
+fn has_type(object: &Value, name: &str) -> bool {
+    match object.get("type") {
+        Some(Value::Array(types)) => types.iter().any(|t| t == name),
+        single => single.is_some_and(|t| t == name),
+    }
 }
 
 impl Dcp {
@@ -269,7 +365,7 @@ impl Dcp {
     /// participant's DID, `iss` the participant, `aud` this connector, not
     /// expired) and every credential in it (signed by a key of its
     /// issuer's DID, the issuer trusted, the subject the participant, not
-    /// expired). Any credential that fails is a failure of the whole call.
+    /// expired, not revoked). Any credential that fails is a failure of the whole call.
     /// Finally every type the scopes name must be among them.
     pub async fn verify_credentials(
         &self,
@@ -301,7 +397,7 @@ impl Dcp {
             "type": "PresentationQueryMessage",
             "scope": required_scopes,
         });
-        let mut response = self
+        let response = self
             .http
             .post(&url)
             .bearer_auth(bearer)
@@ -315,19 +411,9 @@ impl Dcp {
                 response.status()
             )));
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        let body = read_limited(response, MAX_PRESENTATION_RESPONSE_BYTES)
             .await
-            .map_err(|e| DcpError::CredentialService(e.to_string()))?
-        {
-            body.extend_from_slice(&chunk);
-            if body.len() > MAX_PRESENTATION_RESPONSE_BYTES {
-                return Err(DcpError::CredentialService(
-                    "the presentation response is too large".to_string(),
-                ));
-            }
-        }
+            .map_err(DcpError::CredentialService)?;
         let message: PresentationResponseMessage = serde_json::from_slice(&body).map_err(|e| {
             DcpError::InvalidPresentation(format!("not a PresentationResponseMessage: {e}"))
         })?;
@@ -340,8 +426,10 @@ impl Dcp {
         let now = now_secs();
         let mut credentials = Vec::new();
         for vp in &message.presentation {
-            for vc in self.verify_presentation(verified, vp, now)? {
-                credentials.push(self.verify_credential(participant, &vc, now).await?);
+            let (model, vcs) = self.verify_presentation(verified, vp, now)?;
+            for vc in vcs {
+                let vc = self.verify_credential(participant, &vc, model, now).await?;
+                credentials.push(vc);
             }
         }
         for scope in required_scopes {
@@ -355,64 +443,110 @@ impl Dcp {
         Ok(credentials)
     }
 
-    /// Checks one JWT VP and returns the JWT VCs it holds.
+    /// Checks one JWT VP and returns its data model and the JWT VCs it holds.
+    /// A VC 2.0 one may come in a second JWT, as EDC's hub sends it by
+    /// default; each is checked in full.
     fn verify_presentation(
         &self,
         verified: &VerifiedToken,
         vp: &str,
         now: u64,
-    ) -> Result<Vec<String>, DcpError> {
-        let invalid = |m: String| DcpError::InvalidPresentation(m);
-        let (_, header, payload) = decode_jws_unverified(vp).map_err(invalid)?;
-        let kid = str_claim(&header, "kid").ok_or_else(|| invalid("no kid".to_string()))?;
-        let key = find_verifying_key(&verified.document, kid).map_err(invalid)?;
-        verify_jws_signature(vp, &key).map_err(invalid)?;
+    ) -> Result<(DataModel, Vec<String>), DcpError> {
+        let mut payload = self.verify_presentation_jwt(verified, vp, now)?;
+        let wrapped = enveloped(
+            &payload,
+            "EnvelopedVerifiablePresentation",
+            "application/vp+jwt",
+        );
+        if let Some(vp) = wrapped {
+            payload = self.verify_presentation_jwt(verified, vp, now)?;
+        }
+        let invalid = |m: &str| DcpError::InvalidPresentation(m.to_string());
+        let model = DataModel::of(&payload, "vp").map_err(DcpError::InvalidPresentation)?;
+        let body = model.object(&payload, "vp");
+        if !has_type(body, "VerifiablePresentation") {
+            return Err(invalid("not of type VerifiablePresentation"));
+        }
+        if str_claim(body, "holder").is_some_and(|holder| holder != verified.participant_did) {
+            return Err(invalid("the presentation's holder is not the participant"));
+        }
+        let vcs = match body.get("verifiableCredential") {
+            None => &[],
+            Some(Value::Array(vcs)) => vcs.as_slice(),
+            Some(single) => std::slice::from_ref(single),
+        };
+        let jws = |vc| match model {
+            #[cfg(feature = "vc11")]
+            DataModel::V1_1 => Value::as_str(vc),
+            DataModel::V2_0 => enveloped(vc, "EnvelopedVerifiableCredential", "application/vc+jwt"),
+        };
+        let vcs = vcs.iter().map(|vc| jws(vc).map(String::from));
+        let vcs: Option<Vec<String>> = vcs.collect();
+        let vcs = vcs.ok_or_else(|| invalid("only JWT credentials are supported"))?;
+        Ok((model, vcs))
+    }
+
+    /// The payload of a JWT the participant signed for this connector.
+    fn verify_presentation_jwt(
+        &self,
+        verified: &VerifiedToken,
+        jws: &str,
+        now: u64,
+    ) -> Result<Value, DcpError> {
+        let invalid = |m: &str| DcpError::InvalidPresentation(m.to_string());
+        let (_, header, payload) =
+            decode_jws_unverified(jws).map_err(DcpError::InvalidPresentation)?;
+        let kid = str_claim(&header, "kid").ok_or_else(|| invalid("no kid"))?;
+        let key =
+            find_verifying_key(&verified.document, kid).map_err(DcpError::InvalidPresentation)?;
+        verify_jws_signature(jws, &key).map_err(DcpError::InvalidPresentation)?;
         if str_claim(&payload, "iss") != Some(verified.participant_did.as_str()) {
-            return Err(invalid(
-                "the presentation's iss is not the participant".to_string(),
-            ));
+            return Err(invalid("the presentation's iss is not the participant"));
         }
         if !audience_names(&payload, self.did()) {
             return Err(invalid(
-                "the presentation's aud does not name this connector".to_string(),
+                "the presentation's aud does not name this connector",
             ));
         }
-        check_times(&payload, now).map_err(|e| invalid(e.to_string()))?;
-        let body = payload
-            .get("vp")
-            .ok_or_else(|| invalid("no `vp` claim".to_string()))?;
-        if let Some(holder) = body.get("holder").and_then(Value::as_str)
-            && holder != verified.participant_did
-        {
-            return Err(invalid(
-                "the presentation's holder is not the participant".to_string(),
-            ));
-        }
-        let vcs = match body.get("verifiableCredential") {
-            None => return Ok(vec![]),
-            Some(Value::Array(vcs)) => vcs.clone(),
-            Some(single) => vec![single.clone()],
-        };
-        vcs.into_iter()
-            .map(|vc| match vc {
-                Value::String(jws) => Ok(jws),
-                _ => Err(invalid("only JWT credentials are supported".to_string())),
-            })
-            .collect()
+        check_times(&payload, now).map_err(|e| invalid(&e.to_string()))?;
+        Ok(payload)
     }
 
-    /// Checks one JWT VC: trusted issuer (before anything is fetched), its
-    /// signature by a key of the issuer's DID, then
-    /// [`check_credential_claims`].
+    /// Checks one JWT VC, whose data model must be that of its presentation
+    /// (`model`): [`Self::verify_issued`], its subject, and its status.
     async fn verify_credential(
         &self,
         participant: &str,
         jws: &str,
+        model: DataModel,
         now: u64,
     ) -> Result<VerifiedCredential, DcpError> {
+        let (credential, claims) = self.verify_issued(jws, now).await?;
+        if claims.data_model != model {
+            return Err(DcpError::InvalidPresentation(
+                "a credential is of another data model than its presentation".to_string(),
+            ));
+        }
+        check_subject(&credential.payload, model, participant)?;
+        self.check_status(credential.vc(), now).await?;
+        Ok(VerifiedCredential {
+            id: claims.id,
+            issuer: claims.issuer,
+            types: claims.types,
+            claims: credential.payload,
+        })
+    }
+
+    /// Checks that a JWT is a credential valid now, from a trusted issuer
+    /// (before anything is fetched), signed by a key of the issuer's DID.
+    pub(crate) async fn verify_issued(
+        &self,
+        jws: &str,
+        now: u64,
+    ) -> Result<(IssuedCredential, CredentialClaims), DcpError> {
         let (_, header, payload) =
             decode_jws_unverified(jws).map_err(DcpError::InvalidCredential)?;
-        let claims = check_credential_claims(&payload, participant, now)?;
+        let claims = read_credential_claims(&payload, now)?;
         if !self.config.trusted_issuers.contains(&claims.issuer) {
             return Err(DcpError::UntrustedIssuer(claims.issuer));
         }
@@ -421,11 +555,7 @@ impl Dcp {
         let document = self.resolve(&claims.issuer).await?;
         let key = find_verifying_key(&document, kid).map_err(DcpError::InvalidCredential)?;
         verify_jws_signature(jws, &key).map_err(DcpError::InvalidCredential)?;
-        Ok(VerifiedCredential {
-            id: claims.id,
-            issuer: claims.issuer,
-            types: claims.types,
-            claims: payload,
-        })
+        let model = claims.data_model;
+        Ok((IssuedCredential { model, payload }, claims))
     }
 }
