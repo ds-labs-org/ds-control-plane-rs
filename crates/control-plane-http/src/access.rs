@@ -75,9 +75,9 @@ mod policy {
 
     /// The profile a policy is written in: its operands and its actions.
     const PROFILE: &str = "https://ds42.org/ontologies/ds-control-plane-rs#access-v1";
-    /// What a caller does to a dataset it is shown.
-    const ACTION: &str = "read";
-    const ACTIONS: [&str; 2] = [ACTION, "use"];
+    /// To be shown a dataset. Not `read` or `use`, which are rights to its
+    /// data: an access policy taken for an offer must grant nothing.
+    const ACTION: &str = "access";
     /// The caller's DID.
     const PARTICIPANT: &str = "participant";
     /// The types of its credentials, and their issuers.
@@ -132,15 +132,10 @@ mod policy {
             config: RequestConfig {
                 type_: "odrl:Profile".to_string(),
                 id: PROFILE.to_string(),
-                actions: ACTIONS
-                    .iter()
-                    .map(|action| WireActionDecl {
-                        id: action.to_string(),
-                        included_in: (*action == ACTION).then(|| odrl_engine::wire::WireNodeRef {
-                            id: "use".to_string(),
-                        }),
-                    })
-                    .collect(),
+                actions: vec![WireActionDecl {
+                    id: ACTION.to_string(),
+                    included_in: None,
+                }],
                 duty_mode: DutyMode::Deny,
                 // Open, a policy without a permission would allow.
                 behaviour: Behaviour::Closed,
@@ -221,11 +216,10 @@ mod policy {
     }
 
     fn rule(rule: &Rule) -> Result<odrl_engine::Rule, String> {
-        if !ACTIONS.contains(&rule.action.as_str()) {
+        if rule.action != ACTION {
             return Err(format!(
-                "the action '{}' is not one of {}",
-                rule.action,
-                ACTIONS.join(", ")
+                "the action of an access policy is '{ACTION}', not '{}'",
+                rule.action
             ));
         }
         let constraints = rule.constraint.iter().map(constraint);

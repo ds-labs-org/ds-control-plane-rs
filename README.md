@@ -213,7 +213,7 @@ Policies are written through the management API (ids percent-encoded):
 ```sh
 curl -X PUT $api/access-policies/urn:uuid:sales-only -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' -d '{
   "@type": "Set",
-  "permission": [{"action": "read", "constraint": [
+  "permission": [{"action": "access", "constraint": [
     {"leftOperand": "credential", "operator": "eq",
      "rightOperand": "MembershipCredential@did:web:issuer.example"},
     {"leftOperand": "participant", "operator": "isAnyOf",
@@ -222,7 +222,8 @@ curl -X PUT $api/datasets/urn:uuid:orders/access-policy -H "Authorization: Beare
 ```
 
 One permission whose constraints are all met is enough; a prohibition wins. The
-action is `read` or `use`, and the operands are:
+action is always `access`: `read` and `use` are rights to the data, and refused
+here. The operands are:
 
 | Operand | What it holds | Operators |
 |---|---|---|

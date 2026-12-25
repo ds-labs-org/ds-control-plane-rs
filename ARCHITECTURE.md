@@ -344,6 +344,9 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   So every operand of the profile is always given, and any other term is an
   error. It runs with `behaviour: closed`: open, a policy without a permission
   would allow.
+- **An action of its own, `access`**: ODRL has none for being shown an asset.
+  `read` and `use` would be rights to its data if the policy were ever taken for
+  an offer. Tractus-X makes the same split.
 - **Negotiation too**, first request and counter-request. Otherwise a dataset
   that is hidden could be had by whoever learns its id. A transfer needs only
   its agreement.
