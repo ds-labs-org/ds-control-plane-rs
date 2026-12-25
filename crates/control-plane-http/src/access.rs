@@ -63,7 +63,7 @@ pub use policy::{from_json, sees, to_json};
 mod policy {
     use chrono::{DateTime, SecondsFormat, Utc};
     use control_plane_core::common::{Constraint, Offer, Rule};
-    use odrl_engine::wire::WireActionDecl;
+    use odrl_engine::wire::{WireActionDecl, WireNodeRef};
     use odrl_engine::{
         Behaviour, ClaimValue, Claims, DutyMode, Operator, Request, RequestConfig, WireDecision,
         WirePolicy, evaluate_request,
@@ -134,7 +134,10 @@ mod policy {
                 id: PROFILE.to_string(),
                 actions: vec![WireActionDecl {
                     id: ACTION.to_string(),
-                    included_in: None,
+                    // As ODRL asks of every action a profile adds.
+                    included_in: Some(WireNodeRef {
+                        id: "use".to_string(),
+                    }),
                 }],
                 duty_mode: DutyMode::Deny,
                 // Open, a policy without a permission would allow.
