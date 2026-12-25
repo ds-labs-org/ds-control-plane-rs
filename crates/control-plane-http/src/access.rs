@@ -366,7 +366,7 @@ mod policy {
         }
 
         fn test(operand: &str, operator: &str, right: Value) -> Value {
-            json!({"action": "use", "constraint": [
+            json!({"action": "access", "constraint": [
                 {"leftOperand": operand, "operator": operator, "rightOperand": right}]})
         }
 
@@ -385,7 +385,7 @@ mod policy {
         /// One stored by other means is checked before it is used too.
         #[test]
         fn a_prohibition_that_could_never_apply_is_an_error() {
-            let everyone = json!([{"action": "use"}]);
+            let everyone = json!([{"action": "access"}]);
             for wrong in [
                 test("particpant", "eq", json!("did:web:me")),
                 test("participant", "equals", json!("did:web:me")),

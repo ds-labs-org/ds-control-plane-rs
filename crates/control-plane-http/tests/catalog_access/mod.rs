@@ -40,7 +40,7 @@ pub fn show_seed_dataset(graph: &control_plane_graph::ControlPlaneGraph) {
 
 /// The policy that lets a caller see a dataset if it meets `constraint`.
 fn allow_if(constraint: Value) -> Value {
-    json!({"@type": "Set", "permission": [{"action": "read", "constraint": constraint}]})
+    json!({"@type": "Set", "permission": [{"action": "access", "constraint": constraint}]})
 }
 
 fn test(operand: &str, operator: &str, right: impl Into<Value>) -> Value {
@@ -172,7 +172,7 @@ async fn a_policy_can_end_and_a_prohibition_wins() {
     write_policy(&cp, policy.clone()).await;
     assert!(sees(&cp, &member).await);
     policy["prohibition"] =
-        json!([{"action": "read", "constraint": [test("participant", "eq", member.did())]}]);
+        json!([{"action": "access", "constraint": [test("participant", "eq", member.did())]}]);
     write_policy(&cp, policy).await;
     assert!(!sees(&cp, &member).await);
 }
@@ -278,7 +278,7 @@ async fn a_policy_that_cannot_be_applied_as_written_is_refused() {
             "nor in a prohibition",
             with(
                 "prohibition",
-                json!([{"action": "read", "constraint": [test("role", "eq", "x")]}]),
+                json!([{"action": "access", "constraint": [test("role", "eq", "x")]}]),
             ),
         ),
         (
@@ -286,6 +286,9 @@ async fn a_policy_that_cannot_be_applied_as_written_is_refused() {
             allow_if(json!([test("participant", "is", did)])),
         ),
         ("no such action", rule("action", json!("stream"))),
+        // Rights to the data, not to see that there is some.
+        ("reading", rule("action", json!("read"))),
+        ("using", rule("action", json!("use"))),
         (
             "a date compared as text",
             allow_if(json!([test("dateTime", "eq", "2999-01-01T00:00:00Z")])),
@@ -321,10 +324,10 @@ async fn a_policy_that_cannot_be_applied_as_written_is_refused() {
             allow_if(json!([{"and": [test("participant", "eq", did)]}])),
         ),
         ("an assignee", rule("assignee", json!(did))),
-        ("a duty", rule("duty", json!([{"action": "read"}]))),
+        ("a duty", rule("duty", json!([{"action": "access"}]))),
         (
             "an obligation",
-            with("obligation", json!([{"action": "read"}])),
+            with("obligation", json!([{"action": "access"}])),
         ),
         ("a target", with("target", json!(ORDERS))),
         ("an offer", with("@type", json!("Offer"))),
