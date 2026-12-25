@@ -14,6 +14,8 @@ path = "src/main.rs"
 default = ["vc11"]
 # Legacy: accept counterparties' VC 1.1 credentials.
 vc11 = ["control-plane-dcp/vc11"]
+# The catalog shows a caller only the datasets whose access policy admits it.
+catalog-access-policy = []
 
 [dependencies]
 control-plane-core = { path = "../control-plane-core" }

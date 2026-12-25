@@ -456,3 +456,29 @@ async fn a_pending_callback_does_not_keep_the_store_locked() {
         .expect("the store must be released once the app is dropped");
     drop(blackhole);
 }
+
+/// Without the feature the policies would be ignored, and every dataset
+/// shown to everyone.
+#[cfg(not(feature = "catalog-access-policy"))]
+#[tokio::test]
+async fn a_store_with_access_policies_needs_the_feature_that_applies_them() {
+    use control_plane_graph::vocab::{SETTINGS_GRAPH, dscp, rdf};
+    use oxigraph::model::{NamedNode, Quad};
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = |iri: &str| NamedNode::new(iri).unwrap();
+    let store = oxigraph::store::Store::open(dir.path()).unwrap();
+    let policy = Quad::new(
+        node("urn:uuid:who"),
+        node(&rdf("type")),
+        node(&dscp("AccessPolicy")),
+        node(SETTINGS_GRAPH),
+    );
+    store.insert(&policy).unwrap();
+    store.flush().unwrap();
+    drop(store);
+
+    let started = control_plane_http::build(config(dir.path(), "http://cp.example")).await;
+    let error = started.err().expect("it starts").to_string();
+    assert!(error.contains("catalog-access-policy"), "{error}");
+}

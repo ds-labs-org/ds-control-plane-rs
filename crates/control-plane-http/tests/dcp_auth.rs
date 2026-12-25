@@ -25,6 +25,9 @@ use dcp_core::{
 };
 use serde_json::{Value, json};
 
+#[cfg(feature = "catalog-access-policy")]
+mod catalog_access;
+
 const DSP: &str = "/dsp/2025-1";
 const MEMBERSHIP: &str = "MembershipCredential";
 const VC2: &str = "https://www.w3.org/ns/credentials/v2";
