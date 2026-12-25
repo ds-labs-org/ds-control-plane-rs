@@ -463,6 +463,9 @@ impl ControlPlane {
             .await
             .unwrap();
         let graph = app.graph.clone();
+        // Everyone sees the seed dataset, as without the feature.
+        #[cfg(feature = "catalog-access-policy")]
+        catalog_access::show_seed_dataset(&graph);
         let management = app.management.as_ref().map_or(String::new(), |(l, _)| {
             format!("http://{}/management/v1", l.local_addr().unwrap())
         });
@@ -820,6 +823,7 @@ async fn a_participant_outside_the_allow_list_is_401() {
 }
 
 #[tokio::test]
+#[cfg(not(feature = "catalog-access-policy"))]
 async fn with_dcp_off_nothing_changes() {
     let cp = ControlPlane::start_unauthenticated().await;
     let (status, body) = cp
@@ -1121,6 +1125,7 @@ async fn an_agreement_made_without_dcp_grants_nothing_once_dcp_is_on() {
 }
 
 #[tokio::test]
+#[cfg(not(feature = "catalog-access-policy"))]
 async fn with_dcp_off_the_assignee_is_still_the_consumer_pid() {
     let cp = ControlPlane::start_unauthenticated().await;
     let consumer = Consumer::start().await;

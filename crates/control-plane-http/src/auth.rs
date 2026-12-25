@@ -31,6 +31,7 @@ use control_plane_core::negotiation::ContractNegotiationError;
 use control_plane_core::transfer::TransferErrorMessage;
 use control_plane_dcp::DcpError;
 
+use crate::access::Caller;
 use crate::state::AppState;
 
 /// Who sent a DSP request: the DID DCP authenticated, or `None` with DCP
@@ -57,14 +58,18 @@ pub async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let participant = match &state.dcp {
-        None => Participant(None),
+    let (participant, caller) = match &state.dcp {
+        None => (Participant(None), Caller::default()),
         Some(dcp) => match dcp.authenticate(authorization(&request)).await {
-            Ok((token, _)) => Participant(Some(token.participant_did)),
+            Ok((token, credentials)) => (
+                Participant(Some(token.participant_did.clone())),
+                Caller::new(token.participant_did, credentials),
+            ),
             Err(error) => return unauthenticated(&state, params, &request, &error),
         },
     };
     request.extensions_mut().insert(participant);
+    request.extensions_mut().insert(caller);
     next.run(request).await
 }
 

@@ -497,6 +497,7 @@ dependencies = [
  "control-plane-dcp",
  "control-plane-graph",
  "ds-dcp-core-rs",
+ "engine",
  "flate2",
  "futures",
  "oxigraph",
@@ -836,6 +837,15 @@ dependencies = [
  "sec1",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+source = "git+https://github.com/ds-labs-org/ds-odrl-engine-rs?rev=73a6a80feeae7817d4e68bf766faa8ab421467bd#73a6a80feeae7817d4e68bf766faa8ab421467bd"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -27,6 +27,17 @@ fn orders(cp: &ControlPlane) -> control_plane_core::catalog::Dataset {
     dataset
 }
 
+pub fn show_seed_dataset(graph: &control_plane_graph::ControlPlaneGraph) {
+    let mut everyone = allow_if(json!([]));
+    everyone["@id"] = json!("urn:uuid:everyone");
+    graph
+        .put_access_policy(&serde_json::from_value(everyone).unwrap())
+        .unwrap();
+    let seed = control_plane_http::state::SEED_DATASET_ID;
+    let linked = graph.set_dataset_access_policy(seed, Some("urn:uuid:everyone"));
+    assert!(linked.unwrap());
+}
+
 /// The policy that lets a caller see a dataset if it meets `constraint`.
 fn allow_if(constraint: Value) -> Value {
     json!({"@type": "Set", "permission": [{"action": "read", "constraint": constraint}]})
@@ -194,6 +205,29 @@ async fn a_hidden_dataset_answers_like_one_that_does_not_exist() {
     hidden.1["providerPid"] = json!("");
     absent.1["providerPid"] = json!("");
     same(&hidden.1, &absent.1);
+}
+
+/// Starting with a dataset one sees must not lead to another.
+#[tokio::test]
+async fn a_counter_request_cannot_turn_to_a_hidden_dataset() {
+    use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
+    let issuer = Issuer::start().await;
+    let cp = with_orders(&[&issuer]).await;
+    let member = Consumer::with_credential(&issuer, MEMBERSHIP).await;
+    let mut negotiation = ContractNegotiation::new("urn:uuid:p1", "urn:uuid:c1");
+    negotiation.state = NegotiationState::Offered;
+    negotiation.participant_id = Some(member.did().to_string());
+    cp.graph.put_negotiation(&negotiation).unwrap();
+
+    let mut request = contract_request("urn:uuid:c1", None);
+    request["providerPid"] = json!("urn:uuid:p1");
+    let seed = request.clone();
+    request["offer"]["target"] = json!(ORDERS);
+    let path = "/negotiations/urn:uuid:p1/request";
+    let (status, _) = cp.dsp(&member, "POST", path, Some(request)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = cp.dsp(&member, "POST", path, Some(seed)).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]

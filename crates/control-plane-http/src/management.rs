@@ -48,6 +48,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/transfers/{id}", get(one_transfer))
         .route("/transfers/{id}/data-address", get(data_address))
         .route("/transfers/{id}/{command}", transfer);
+    #[cfg(feature = "catalog-access-policy")]
+    let routes = routes.merge(access_policies::routes());
     Router::new()
         .nest(BASE_PATH, routes)
         .fallback(|| async { error(StatusCode::NOT_FOUND, "no such resource") })
@@ -359,4 +361,110 @@ async fn transfer_command(
         _ => return Err(Refusal::NotFound),
     };
     Ok(Json(transfer_view(&done)))
+}
+
+/// Who sees which dataset ([`crate::access`]). Ids are percent-encoded in
+/// paths.
+#[cfg(feature = "catalog-access-policy")]
+mod access_policies {
+    use super::*;
+    use crate::access;
+
+    pub fn routes() -> Router<Arc<AppState>> {
+        Router::new()
+            .route("/access-policies", get(list))
+            .route("/access-policies/{id}", get(read).put(write).delete(remove))
+            .route(
+                "/datasets/{id}/access-policy",
+                get(linked).put(link).delete(unlink),
+            )
+    }
+
+    fn missing(what: &str) -> Response {
+        error(StatusCode::NOT_FOUND, format!("no such {what}"))
+    }
+
+    async fn list(State(state): State<Arc<AppState>>) -> Reply {
+        let all = state.with_graph(|g| g.access_policies()).await?;
+        Ok(Json(all.iter().map(access::to_json).collect()))
+    }
+
+    async fn read(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Reply<Response> {
+        Ok(
+            match state.with_graph(move |g| g.access_policy(&id)).await? {
+                Some(policy) => Json(access::to_json(&policy)).into_response(),
+                None => missing("access policy"),
+            },
+        )
+    }
+
+    async fn write(
+        State(state): State<Arc<AppState>>,
+        Path(id): Path<String>,
+        Json(raw): Json<Value>,
+    ) -> Reply {
+        let policy = access::from_json(&id, raw).map_err(Refusal::Invalid)?;
+        let view = access::to_json(&policy);
+        match state
+            .with_graph(move |g| g.put_access_policy(&policy))
+            .await
+        {
+            Err(e @ (GraphError::Conflict { .. } | GraphError::Iri(_))) => {
+                Err(Refusal::Invalid(e.to_string()))
+            }
+            stored => {
+                stored?;
+                Ok(Json(view))
+            }
+        }
+    }
+
+    async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Reply<Response> {
+        let removed = state.with_graph(move |g| g.remove_access_policy(&id));
+        Ok(match removed.await? {
+            true => Json(json!({})).into_response(),
+            false => missing("access policy"),
+        })
+    }
+
+    #[derive(Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Link {
+        policy_id: String,
+    }
+
+    async fn linked(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Reply<Response> {
+        let policy = state.with_graph(move |g| g.dataset_access_policy(&id));
+        Ok(match policy.await? {
+            Some(policy_id) => Json(Link { policy_id }).into_response(),
+            None => missing("dataset, or it has no access policy"),
+        })
+    }
+
+    async fn link(
+        State(state): State<Arc<AppState>>,
+        Path(id): Path<String>,
+        Json(link): Json<Link>,
+    ) -> Reply<Response> {
+        let policy = link.policy_id.clone();
+        if state
+            .with_graph(move |g| g.set_dataset_access_policy(&id, Some(&policy)))
+            .await?
+        {
+            return Ok(Json(link).into_response());
+        }
+        let policy = link.policy_id;
+        match state.with_graph(move |g| g.access_policy(&policy)).await? {
+            Some(_) => Ok(missing("dataset")),
+            None => Err(Refusal::Invalid("no such access policy".to_string())),
+        }
+    }
+
+    async fn unlink(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Reply<Response> {
+        let unlinked = state.with_graph(move |g| g.set_dataset_access_policy(&id, None));
+        Ok(match unlinked.await? {
+            true => Json(json!({})).into_response(),
+            false => missing("dataset"),
+        })
+    }
 }

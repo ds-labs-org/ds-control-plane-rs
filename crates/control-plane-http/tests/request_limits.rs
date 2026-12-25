@@ -3,6 +3,9 @@
 //! too many constraints, an oversized `rightOperand`, or a body past the
 //! DSP routes' limit.
 
+// Asks a provider without DCP, which with the feature shows nothing.
+#![cfg(not(feature = "catalog-access-policy"))]
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use control_plane_graph::ControlPlaneGraph;

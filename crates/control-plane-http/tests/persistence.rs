@@ -2,6 +2,9 @@
 //! `Config::store_path` is set: the whole app is built, driven over its
 //! real router, dropped, and built again on the same store directory.
 
+// Asks a provider without DCP, which with the feature shows nothing.
+#![cfg(not(feature = "catalog-access-policy"))]
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use control_plane_core::common::Agreement;
@@ -459,7 +462,6 @@ async fn a_pending_callback_does_not_keep_the_store_locked() {
 
 /// Without the feature the policies would be ignored, and every dataset
 /// shown to everyone.
-#[cfg(not(feature = "catalog-access-policy"))]
 #[tokio::test]
 async fn a_store_with_access_policies_needs_the_feature_that_applies_them() {
     use control_plane_graph::vocab::{SETTINGS_GRAPH, dscp, rdf};

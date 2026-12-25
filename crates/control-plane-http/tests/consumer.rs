@@ -339,6 +339,7 @@ async fn with_agreement(signaling: bool) -> (Connector, Peer) {
 // ---- two connectors ----
 
 #[tokio::test]
+#[cfg(not(feature = "catalog-access-policy"))]
 async fn two_connectors_go_from_the_catalog_to_the_data() {
     let plane = Peer::start().await;
     let provider = Connector::run("provider", None, true).await;

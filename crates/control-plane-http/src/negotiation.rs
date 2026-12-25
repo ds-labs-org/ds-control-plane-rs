@@ -17,8 +17,9 @@ use control_plane_core::negotiation::{
 };
 
 use control_plane_core::common::Offer;
-use control_plane_graph::GraphError;
+use control_plane_graph::{ControlPlaneGraph, GraphError};
 
+use crate::access::{self, Caller};
 use crate::auth::Participant;
 use crate::callback::CallbackError;
 use crate::state::AppState;
@@ -187,6 +188,8 @@ fn forbidden(provider_pid: &str) -> axum::response::Response {
 enum Refused {
     /// Sent by a participant the negotiation is not bound to.
     Forbidden,
+    /// For a dataset the caller doesn't see (with its consumerPid).
+    NoDataset(String),
     /// Not a valid transition from the current state (with its consumerPid).
     Transition(NegotiationState, String),
 }
@@ -204,6 +207,30 @@ fn store_error(
             consumer_pid.map(str::to_string),
             "500",
             "negotiation store error",
+        )),
+    )
+        .into_response()
+}
+
+/// Whether `caller` may ask for `dataset`: one it sees.
+fn offerable(
+    graph: &ControlPlaneGraph,
+    caller: &Caller,
+    dataset: Option<&str>,
+) -> Result<bool, GraphError> {
+    access::sees(graph, caller, dataset.unwrap_or_default())
+}
+
+/// A 404 for a dataset that doesn't exist or that the caller doesn't see: it
+/// is not told which.
+fn no_dataset(provider_pid: &str, consumer_pid: &str) -> axum::response::Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ContractNegotiationError::new(
+            Some(provider_pid.to_string()),
+            Some(consumer_pid.to_string()),
+            "404",
+            "no such dataset",
         )),
     )
         .into_response()
@@ -233,6 +260,7 @@ async fn transition(
     match result {
         Ok(Some(Ok(()))) => StatusCode::OK.into_response(),
         Ok(Some(Err(Refused::Forbidden))) => forbidden(provider_pid),
+        Ok(Some(Err(Refused::NoDataset(consumer_pid)))) => no_dataset(provider_pid, &consumer_pid),
         Ok(Some(Err(Refused::Transition(from, consumer_pid)))) => {
             bad_transition(provider_pid, &consumer_pid, from, to).into_response()
         }
@@ -281,11 +309,13 @@ pub async fn get_negotiation(
 /// it has no permission or prohibition, is past the size limits above, or
 /// carries terms the model cannot hold
 /// ([`unrepresentable`]), or its `callbackAddress` cannot carry the DSP
-/// callback paths ([`crate::callback::check`]). With a `callbackAddress`, the
+/// callback paths ([`crate::callback::check`]), or the caller doesn't see
+/// the dataset ([`access`]). With a `callbackAddress`, the
 /// Provider then agrees on its own ([`agree`]).
 pub async fn initiate_negotiation(
     State(state): State<Arc<AppState>>,
     Extension(participant): Extension<Participant>,
+    Extension(caller): Extension<Caller>,
     Json(msg): Json<InboundRequest>,
 ) -> impl IntoResponse {
     let InboundRequest {
@@ -309,8 +339,17 @@ pub async fn initiate_negotiation(
     negotiation.callback_address = msg.callback_address;
     negotiation.participant_id = participant.0;
     let stored = negotiation.clone();
-    match state.with_graph(move |g| g.put_negotiation(&stored)).await {
-        Ok(()) => {
+    let result = state
+        .with_graph(move |g| {
+            if !offerable(g, &caller, stored.dataset_id.as_deref())? {
+                return Ok(false);
+            }
+            g.put_negotiation(&stored).map(|()| true)
+        })
+        .await;
+    match result {
+        Ok(false) => no_dataset(&negotiation.provider_pid, &negotiation.consumer_pid),
+        Ok(true) => {
             if negotiation.callback_address.is_some() {
                 tokio::spawn(agree(
                     Arc::downgrade(&state),
@@ -336,6 +375,7 @@ pub async fn initiate_negotiation(
 pub async fn continue_negotiation(
     State(state): State<Arc<AppState>>,
     Extension(participant): Extension<Participant>,
+    Extension(caller): Extension<Caller>,
     Path(provider_pid): Path<String>,
     Json(msg): Json<InboundRequest>,
 ) -> impl IntoResponse {
@@ -349,9 +389,15 @@ pub async fn continue_negotiation(
     let pid = provider_pid.clone();
     let result = state
         .with_graph(move |g| {
+            // Another dataset than the negotiation's must be seen too.
+            let target = msg.offer.target.as_deref();
+            let refused = target.is_some() && !offerable(g, &caller, target)?;
             g.update_negotiation(&pid, |n| {
                 if !participant.may_act_on(n.participant_id.as_deref()) {
                     return Err(Refused::Forbidden);
+                }
+                if refused {
+                    return Err(Refused::NoDataset(n.consumer_pid.clone()));
                 }
                 let from = n.state;
                 n.transition(NegotiationState::Requested)
@@ -367,6 +413,7 @@ pub async fn continue_negotiation(
     match result {
         Ok(Some(Ok(()))) => StatusCode::OK.into_response(),
         Ok(Some(Err(Refused::Forbidden))) => forbidden(&provider_pid),
+        Ok(Some(Err(Refused::NoDataset(consumer_pid)))) => no_dataset(&provider_pid, &consumer_pid),
         Ok(Some(Err(Refused::Transition(from, consumer_pid)))) => bad_transition(
             &provider_pid,
             &consumer_pid,
@@ -710,6 +757,9 @@ pub async fn verify_agreement(
             StatusCode::OK.into_response()
         }
         Ok(Some(Err(Some(Refused::Forbidden)))) => forbidden(&provider_pid),
+        Ok(Some(Err(Some(Refused::NoDataset(consumer_pid))))) => {
+            no_dataset(&provider_pid, &consumer_pid)
+        }
         Ok(Some(Err(Some(Refused::Transition(from, consumer_pid))))) => bad_transition(
             &provider_pid,
             &consumer_pid,
@@ -793,6 +843,9 @@ pub async fn terminate_negotiation(
     match result {
         Ok(Some(Ok(()) | Err(None))) => StatusCode::OK.into_response(),
         Ok(Some(Err(Some(Refused::Forbidden)))) => forbidden(&provider_pid),
+        Ok(Some(Err(Some(Refused::NoDataset(consumer_pid))))) => {
+            no_dataset(&provider_pid, &consumer_pid)
+        }
         Ok(Some(Err(Some(Refused::Transition(from, consumer_pid))))) => bad_transition(
             &provider_pid,
             &consumer_pid,

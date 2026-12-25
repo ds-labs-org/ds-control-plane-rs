@@ -42,6 +42,9 @@
 //! `../../../ARCHITECTURE.md`, "TCK conformance snapshot" for the exact run
 //! this was checked against.
 
+// Asks a provider without DCP, which with the feature shows nothing.
+#![cfg(not(feature = "catalog-access-policy"))]
+
 use std::collections::BTreeSet;
 use std::path::{self, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};

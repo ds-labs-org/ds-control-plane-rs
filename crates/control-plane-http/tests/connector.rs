@@ -3,6 +3,9 @@
 //! `App::graph` is served by the catalog at once, with no restart and no
 //! second process opening the (RocksDB-locked) store directory.
 
+// Asks a provider without DCP, which with the feature shows nothing.
+#![cfg(not(feature = "catalog-access-policy"))]
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use contreforts_core::{ContrefortsConnector, Document, EntityKind};

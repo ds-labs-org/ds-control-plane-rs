@@ -46,6 +46,14 @@ jobs:
       - name: Run tests (without VC 1.1)
         run: cargo test -p control-plane-dcp -p control-plane-http --no-default-features
 
+      # Off by default. The tests that ask a provider without DCP are left
+      # out: with it, that provider shows nothing.
+      - name: Run clippy (with access policies on the catalog)
+        run: cargo clippy -p control-plane-http --all-targets --features catalog-access-policy -- -D warnings
+
+      - name: Run tests (with access policies on the catalog)
+        run: cargo test -p control-plane-http --features catalog-access-policy
+
   dsp-tck:
     name: Dataspace Protocol TCK (documented scope)
     runs-on: ubuntu-latest

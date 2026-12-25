@@ -43,6 +43,10 @@ flate2 = "1"
 # `sha2 = "0.11"` keeps oxigraph's digest-0.11 sha2 in the build next to it.
 ds-dcp-core-rs = { git = "https://github.com/ds-labs-org/ds-dcp-core-rs", rev = "78ef8d0e25f496a6674fd916939c690af4735023" }
 
+# Decides who sees a dataset, for control-plane-http's feature
+# `catalog-access-policy`.
+odrl-engine = { package = "engine", git = "https://github.com/ds-labs-org/ds-odrl-engine-rs", rev = "73a6a80feeae7817d4e68bf766faa8ab421467bd" }
+
 # Contreforts-backed semantic storage (crates/control-plane-graph,
 # crates/control-plane-contreforts). Versions match ds-identity-hub-rs and
 # ds-sql-dps-rs. `default-features = false` drops oxigraph's RocksDB
