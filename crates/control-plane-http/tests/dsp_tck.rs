@@ -156,7 +156,6 @@ async fn dsp_tck_matches_the_documented_scope() {
         base_url: format!("http://host.docker.internal:{SERVER_PORT}"),
         dsp_path: "/dsp/2025-1".to_string(),
         store_path: None,
-        config_store_path: None,
         // The TCK cannot mint DCP tokens: it runs with authentication off.
         dcp: None,
         signaling: None,

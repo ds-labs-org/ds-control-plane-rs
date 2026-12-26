@@ -101,7 +101,7 @@ crates/
                         in-process instance of this server.
 vendor/
   contreforts-core/     Git submodule (pinned), as in ds-identity-hub-rs.
-  contreforts-config/   Git submodule (pinned), for `optional-credentials`.
+  contreforts-config/   Git submodule (pinned): keeps the settings.
 ```
 
 ## Building and testing
@@ -123,11 +123,47 @@ cargo run -p control-plane-http
 # DSP endpoints:        http://localhost:8080/dsp/2025-1/...
 ```
 
-Configuration is via environment variables (`crates/control-plane-http/src/config.rs`):
-`PORT` (default `8080`), `AGENT_ID`, `BASE_URL`, `DSP_PATH` (default
-`/dsp/2025-1`), and `GRAPH_STORE_PATH`: a directory for the on-disk RDF
-store, so the catalog and every negotiation and transfer process survive a
-restart. Unset, everything is kept in memory. The directory must be
+It then runs with the default settings, in memory. To set it up, see below.
+
+### Settings
+
+[`contreforts-config`](https://github.com/contreforts-ai/contreforts-config)
+keeps the settings, with the secrets encrypted. Only two environment variables
+are read at the start:
+
+| Variable | Meaning |
+|---|---|
+| `CONFIG_STORE_PATH` | The directory of the settings, one of its own. |
+| `CONFIG_STORE_KEY_FILE` | The file with the key of the secrets: 32 random bytes, which only this program can read. Keep a copy away from the directory and its backups: without it the secrets are lost. |
+
+The settings are given once, as variables of `config import`:
+
+```sh
+export CONFIG_STORE_PATH=/var/lib/control-plane/config CONFIG_STORE_KEY_FILE=/etc/control-plane/key
+(umask 077; head -c 32 /dev/urandom > "$CONFIG_STORE_KEY_FILE")   # only once
+BASE_URL=https://cp.example GRAPH_STORE_PATH=/var/lib/control-plane/graph ds-control-plane-rs config import
+ds-control-plane-rs config show   # all but the secrets
+ds-control-plane-rs               # start
+```
+
+- An import changes only the settings it is given, and removes those given empty
+  (`DCP_ALLOWED_HOSTS= ds-control-plane-rs config import`). It is refused if the
+  connector could not start with the result.
+- Stop the connector first: it holds the store. A change applies at the next
+  start.
+- **Coming from an earlier version**: run `config import` once with the variables
+  you have now, then remove them. The start is refused if one is set to something
+  else than what is kept, or without `CONFIG_STORE_PATH`: ignored, it could leave
+  the endpoints without authentication.
+- To back up, stop the connector and copy the whole directory. The secrets stay
+  encrypted in the copy.
+
+The settings are `PORT` (default `8080`), `AGENT_ID`, `BASE_URL`, `DSP_PATH`
+(default `/dsp/2025-1`), `GRAPH_STORE_PATH`, and those of the tables below.
+
+`GRAPH_STORE_PATH` is a directory for the on-disk RDF store, so the catalog, its
+offers and access policies, and every negotiation and transfer process survive a
+restart. Unset, they are kept in memory. The directory must be
 missing, empty, or already this store; any other is refused, so with a
 volume mounted there (ext4 has a `lost+found`), use a subdirectory of it.
 
@@ -137,19 +173,19 @@ is: see ["Moving a RocksDB store"](ARCHITECTURE.md#moving-a-rocksdb-store).
 
 DCP authentication is configured with:
 
-| Variable | Meaning |
+| Setting | Meaning |
 |---|---|
 | `DCP_DID` | This participant's `did:web` DID: **the one of its identity hub**, which holds its key and credentials and serves its DID document. It also replaces `AGENT_ID` as the participant's identity in the catalog and in agreements. Unset: DCP is off and the DSP endpoints are unauthenticated. |
 | `DCP_STS_URL` | The hub's token service, such as `https://hub.example.com/sts/token` (`ds-identity-hub-rs`, or EDC's Identity Hub). Required with `DCP_DID`, as are the next two. Use `https`, or a network only the two share: the secret is sent to it. |
 | `DCP_STS_CLIENT_ID` | The client id the hub knows this control plane by. |
-| `DCP_STS_CLIENT_SECRET` | Its secret. Whoever has it can act as this participant. |
+| `DCP_STS_CLIENT_SECRET` | Its secret. Whoever has it can act as this participant. A new `DCP_STS_URL` needs it given again. |
 | `DCP_PRESENTED_SCOPES` | Which of this participant's own credentials the receiver of its messages may read, in the same form as the required scopes. Default: the required ones. |
 | `DCP_TRUSTED_ISSUERS` | Comma-separated issuer DIDs whose credentials are accepted. Unset or empty trusts nobody, so every request is refused. |
 | `DCP_REQUIRED_SCOPES` | Scopes the counterparty must present credentials for, comma- or space-separated, each `org.eclipse.dspace.dcp.vc.type:<Type>[:<suffix>]`. Default `org.eclipse.dspace.dcp.vc.type:MembershipCredential:read`. |
 | `DCP_ALLOWED_HOSTS` | Comma-separated hosts the verifier may contact to resolve counterparty DIDs and query their Credential Services, and to read revocation lists (the trusted issuers' hosts are added). Unset allows none. |
 | `DCP_INSECURE_HTTP` | `true` resolves `did:web` over `http` and accepts `http` Credential Services. Tests and local setups only. |
 
-`DCP_KEY_FILE` is gone, and startup stops if it is still set: a control
+`DCP_KEY_FILE` is gone, and startup stops if that variable is still set: a control
 plane with a key and a DID of its own has no credentials to show.
 
 Credentials of VC Data Model 2.0 and 1.1 are accepted, unless revoked: the
@@ -158,12 +194,12 @@ A list on another host than its issuer's needs that host in
 `DCP_ALLOWED_HOSTS`. VC 1.1 is legacy, behind the `vc11` Cargo feature, on by
 default; build with `-p control-plane-http --no-default-features` to refuse it.
 
-Setting any other `DCP_*` variable without `DCP_DID`, or an unusable
-value, stops startup rather than silently running unauthenticated.
+Any other `DCP_*` setting without `DCP_DID`, or an unusable value, is refused by
+`config import`, rather than silently running unauthenticated.
 
 Data Plane Signaling is configured with:
 
-| Variable | Meaning |
+| Setting | Meaning |
 |---|---|
 | `SIGNALING_BIND` | `address:port` of the signaling API for data planes (`/signaling/v1/...`), a listener of its own. Unset: signaling is off. Keep it off public networks. |
 | `SIGNALING_TOKEN` | The bearer token data planes must present on it. Required with `SIGNALING_BIND`. |
@@ -183,7 +219,7 @@ agreement id can request its data.
 
 The management API, for the consumer role, is configured with:
 
-| Variable | Meaning |
+| Setting | Meaning |
 |---|---|
 | `MANAGEMENT_BIND` | `address:port` of the management API (`/management/v1/...`), a listener of its own. Unset: it is off, and this connector can't be asked to act as a consumer. Keep it off public networks. |
 | `MANAGEMENT_TOKEN` | The bearer token its callers must present. Required with `MANAGEMENT_BIND`. |
@@ -279,7 +315,7 @@ callers aren't asked for is never met.
 you name the term in `OFFER_TERMS_CHECKED_LATER`, a list separated by commas:
 
 ```sh
-OFFER_TERMS_CHECKED_LATER=purpose,delete
+OFFER_TERMS_CHECKED_LATER=purpose,delete ds-control-plane-rs config import
 ```
 
 The offer is then accepted and the agreement keeps the condition. A prohibition
@@ -297,10 +333,8 @@ This includes `catalog-access-policy`. Callers are then asked for more
 credentials than the required ones, for access policies and offers to test. Whoever doesn't
 show one is not turned away: they only don't see the datasets that need it.
 
-Set `CONFIG_STORE_PATH` to a directory of its own, where
-[`contreforts-config`](https://github.com/contreforts-ai/contreforts-config)
-keeps the list, and write it through the management API. It applies from the next
-request on:
+The list is kept with the settings, so it needs `CONFIG_STORE_PATH`, and is written
+through the management API. It applies from the next request on:
 
 ```sh
 curl -X PUT $api/optional-credentials -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' -d '{"credentialTypes": ["AuditorCredential"]}'
@@ -322,7 +356,7 @@ curl -X PUT $api/optional-credentials -H "Authorization: Bearer $MANAGEMENT_TOKE
 - A type can't be both required and optional. The list has 50 types at most,
   since EDC's hub refuses a query of more than 100 scopes by default.
 
-A build without the feature refuses to start with `CONFIG_STORE_PATH` set.
+A build without the feature refuses to start if there is one in the list.
 
 ### Exchanges with EDC 1.0.0
 

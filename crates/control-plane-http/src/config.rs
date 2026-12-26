@@ -1,4 +1,4 @@
-//! Process configuration, read from environment variables with sane
+//! Process configuration, made from the settings ([`crate::settings`]) with sane
 //! defaults so the binary runs unconfigured out of the box.
 
 use std::net::SocketAddr;
@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use control_plane_dcp::{DEFAULT_REQUIRED_SCOPE, DcpConfig, StsConfig};
 
 use crate::offers::CheckedLater;
+use crate::settings::Settings;
 
 /// Runtime configuration for the control plane HTTP server.
 #[derive(Debug, Clone)]
@@ -31,14 +32,12 @@ pub struct Config {
     pub dsp_path: String,
     /// Directory of the on-disk RDF store holding this connector's settings
     /// graph and runtime state (`control-plane-graph`). `None` keeps
-    /// everything in memory, lost on exit. Read from `GRAPH_STORE_PATH`,
-    /// the same variable Contreforts' own `GraphConfig` uses.
+    /// everything in memory, lost on exit.
     pub store_path: Option<PathBuf>,
-    /// Directory of the settings changed while the connector runs, kept with
-    /// `contreforts-config`: the optional credentials. Read from
-    /// `CONFIG_STORE_PATH`. A build without the feature
-    /// `optional-credentials` refuses to start with it.
-    pub config_store_path: Option<PathBuf>,
+    /// The store these settings come from, which also keeps the one changed
+    /// while the connector runs: the optional credentials. `None` in tests, and
+    /// without `CONFIG_STORE_PATH`.
+    pub settings: Option<Settings>,
     /// DCP authentication of the counterparty (`control-plane-dcp`).
     /// `None` leaves every DSP endpoint unauthenticated, as before DCP:
     /// the `Authorization` header is ignored and nothing is bound to a
@@ -107,7 +106,7 @@ impl Default for Config {
             base_url: "http://localhost:8080".to_string(),
             dsp_path: "/dsp/2025-1".to_string(),
             store_path: None,
-            config_store_path: None,
+            settings: None,
             dcp: None,
             signaling: None,
             management: None,
@@ -119,29 +118,27 @@ impl Default for Config {
 impl Config {
     /// Reads `PORT`, `AGENT_ID`, `BASE_URL`, `DSP_PATH`, `GRAPH_STORE_PATH`,
     /// `OFFER_TERMS_CHECKED_LATER` ([`CheckedLater::parse`]),
-    /// `CONFIG_STORE_PATH`,
-    /// the `DCP_*` variables ([`dcp_from_lookup`]), the `SIGNALING_*` ones
+    /// the `DCP_*` settings ([`dcp_from_lookup`]), the `SIGNALING_*` ones
     /// ([`signaling_from_lookup`]) and the `MANAGEMENT_*` ones
-    /// ([`management_from_lookup`]) from the environment, falling back to [`Config::default`] for anything unset
-    /// (an empty path counts as unset). An unusable `DCP_*`
-    /// value is an error, never a silent fallback to no authentication.
-    pub fn from_env() -> anyhow::Result<Self> {
+    /// ([`management_from_lookup`]) through `get`, with those of
+    /// [`Config::default`] for what is unset or empty. An unusable value is an
+    /// error, never a silent fallback, to no authentication for one.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let default = Self::default();
+        let text = |name: &str| get(name).filter(|v| !v.is_empty());
+        let port = text("PORT").map(|v| v.parse().map_err(|e| anyhow::anyhow!("PORT '{v}': {e}")));
         Ok(Self {
-            port: std::env::var("PORT")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(default.port),
-            agent_id: std::env::var("AGENT_ID").unwrap_or(default.agent_id),
-            base_url: std::env::var("BASE_URL").unwrap_or(default.base_url),
-            dsp_path: std::env::var("DSP_PATH").unwrap_or(default.dsp_path),
-            store_path: path_from_env("GRAPH_STORE_PATH"),
-            config_store_path: path_from_env("CONFIG_STORE_PATH"),
-            dcp: dcp_from_lookup(|name| std::env::var(name).ok())?,
-            signaling: signaling_from_lookup(|name| std::env::var(name).ok())?,
-            management: management_from_lookup(|name| std::env::var(name).ok())?,
+            port: port.transpose()?.unwrap_or(default.port),
+            agent_id: text("AGENT_ID").unwrap_or(default.agent_id),
+            base_url: text("BASE_URL").unwrap_or(default.base_url),
+            dsp_path: text("DSP_PATH").unwrap_or(default.dsp_path),
+            store_path: text("GRAPH_STORE_PATH").map(PathBuf::from),
+            settings: None,
+            dcp: dcp_from_lookup(&get)?,
+            signaling: signaling_from_lookup(&get)?,
+            management: management_from_lookup(&get)?,
             checked_later: CheckedLater::parse(
-                &std::env::var("OFFER_TERMS_CHECKED_LATER").unwrap_or_default(),
+                &text("OFFER_TERMS_CHECKED_LATER").unwrap_or_default(),
             )
             .map_err(|e| anyhow::anyhow!("OFFER_TERMS_CHECKED_LATER: {e}"))?,
         })
@@ -155,16 +152,10 @@ impl Config {
     }
 }
 
-fn path_from_env(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-/// The DCP configuration from `DCP_*` variables, read through `get`:
+/// The DCP configuration from the `DCP_*` settings, read through `get`:
 ///
 /// - `DCP_DID`: this connector's `did:web` DID. Unset or empty turns DCP
-///   off (`None`); any other `DCP_*` variable set without it is an error.
+///   off (`None`); any other `DCP_*` setting without it is an error.
 /// - `DCP_STS_URL`, `DCP_STS_CLIENT_ID`, `DCP_STS_CLIENT_SECRET`: the token
 ///   service of this participant's identity hub. All required.
 /// - `DCP_TRUSTED_ISSUERS`: issuer DIDs whose credentials are accepted,
@@ -210,11 +201,6 @@ pub fn dcp_from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<O
             .map(String::from)
             .collect()
     };
-    if get("DCP_KEY_FILE").is_some_and(|v| !v.is_empty()) {
-        anyhow::bail!(
-            "DCP_KEY_FILE is no longer used: the participant's identity hub holds its key. Set DCP_DID to the hub's DID, and DCP_STS_URL, DCP_STS_CLIENT_ID and DCP_STS_CLIENT_SECRET to its token service"
-        );
-    }
     let required = |name: &str| {
         get(name)
             .filter(|v| !v.is_empty())
@@ -248,7 +234,7 @@ fn flag(name: &str, value: Option<String>) -> anyhow::Result<bool> {
     }
 }
 
-/// The signaling configuration from `SIGNALING_*` variables:
+/// The signaling configuration from the `SIGNALING_*` settings:
 ///
 /// - `SIGNALING_BIND`: `address:port` to listen on for data planes. Unset
 ///   or empty turns signaling off; any other `SIGNALING_*` variable set
@@ -431,15 +417,12 @@ mod tests {
     }
 
     #[test]
-    fn dcp_needs_the_token_service_and_no_key() {
+    fn dcp_needs_the_token_service() {
         for missing in STS {
             let mut vars = with_sts(&[("DCP_DID", "did:web:x")]);
             vars.retain(|v| *v != missing);
             let error = lookup(&vars).unwrap_err().to_string();
             assert!(error.contains(missing.0), "{error}");
         }
-        let old = [("DCP_DID", "did:web:x"), ("DCP_KEY_FILE", "/key.pem")];
-        let error = lookup(&with_sts(&old)).unwrap_err().to_string();
-        assert!(error.contains("no longer used"), "{error}");
     }
 }

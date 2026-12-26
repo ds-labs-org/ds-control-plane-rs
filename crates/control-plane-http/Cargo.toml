@@ -17,12 +17,10 @@ vc11 = ["control-plane-dcp/vc11"]
 # The catalog shows a caller only the datasets whose access policy admits it.
 catalog-access-policy = []
 # Ask callers for credentials an access policy may test but no one must have.
-# Which ones is a setting, kept with contreforts-config.
+# Which ones is a setting.
 optional-credentials = [
     "catalog-access-policy",
     "control-plane-dcp/optional-credentials",
-    "dep:contreforts-config",
-    "dep:contreforts-declaration",
 ]
 
 [dependencies]
@@ -38,8 +36,8 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { workspace = true }
 odrl-engine = { workspace = true }
-contreforts-config = { workspace = true, optional = true }
-contreforts-declaration = { path = "../../vendor/contreforts-core/declaration", optional = true }
+contreforts-config = { workspace = true }
+contreforts-declaration = { path = "../../vendor/contreforts-core/declaration" }
 chrono = { workspace = true }
 anyhow = { workspace = true }
 # Sends the Provider's own negotiation messages to the Consumer's

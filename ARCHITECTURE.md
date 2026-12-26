@@ -178,7 +178,7 @@ verifier: see "DCP authentication" below.
 ## DCP authentication
 
 **2026-10-24.** With `DCP_DID` set (see README for the `DCP_*`
-variables), the control plane authenticates the counterparty of every
+settings), the control plane authenticates the counterparty of every
 DSP request with the [Decentralized Claims Protocol](https://github.com/eclipse-dataspace-dcp/decentralized-claims-protocol),
 as a verifier, and interoperates with
 [`ds-identity-hub-rs`](https://github.com/ds-labs-org/ds-identity-hub-rs)
@@ -383,9 +383,8 @@ asks and applies the answer, and everything but "allow" hides the dataset.
 - **No rule in favour of lacking a credential.** A caller can always leave one
   out, so `conditions.rs` refuses, in policies and offers, a permission on not having it and a prohibition on
   having it.
-- **The setting** is kept by `contreforts-config`, as settings of the installation
-  (a connector has no companies): one entry per type, in a store of its own.
-  `vendor/contreforts-config` is a submodule, only compiled into this feature.
+- **The list** is kept with the settings (see "Where the settings are"), one entry
+  per type.
 - **EDC as a provider** refuses a caller lacking any type it asks for. Doing the
   same there takes an extension.
 
@@ -654,9 +653,30 @@ check), so it neither decodes every record nor fails on a damaged one.
 
 **What is settings and what is deployment:** the connector's identity
 (`AGENT_ID`, `BASE_URL`, `DSP_PATH`) describes the deployment, so it comes
-from the environment and is rewritten into the settings graph on every
+from the settings below and is rewritten into the settings graph on every
 start. The catalog lives only in the settings graph: seeded once with the
 default dataset when empty, then never overwritten by a restart.
+
+**Where the settings are.** **2026-12-26.** `settings.rs` keeps them, secrets
+included, with `contreforts-config`, as every component of the dataspace is to.
+
+- **Two stores.** `CONFIG_STORE_PATH` has what an operator sets up;
+  `GRAPH_STORE_PATH` has the catalog, its offers, the access policies and the
+  runtime state. The second one is itself a setting.
+- **One entry of the installation**, of the kind `ds-control-plane`, declared in
+  `settings.ttl`. The three secrets are declared `contreforts:secret`, so
+  `contreforts-config` encrypts them. The key can't be in the store it opens: its
+  file is the other variable read at the start.
+- **`config import` reads variables**, rather than a file with secrets in it that
+  would stay around, and so takes the setup of earlier versions as it is. It
+  checks the whole result before it writes, in one transaction.
+- **A variable is never ignored silently**: one that differs from what is kept
+  stops the start, and so does a store without settings.
+- **The secret of the token service doesn't follow its address**: a new
+  `DCP_STS_URL` needs the secret given again.
+- One process at a time opens the store, so settings change while the connector
+  is stopped. Only the optional credentials change while it runs, through
+  the same open store.
 
 **The connector (`crates/control-plane-contreforts`):** implements
 `ContrefortsConnector` over the store with three kinds of its own,
