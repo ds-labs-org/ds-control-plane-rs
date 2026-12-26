@@ -145,19 +145,65 @@ fn stored(graph: &ConfigGraph) -> Result<Vec<String>, String> {
     Ok(types)
 }
 
-/// Adds before it removes: cut short, it leaves more asked, not less.
+/// One write of a change.
+#[derive(Debug, PartialEq)]
+enum Step<'a> {
+    Add(&'a str),
+    Remove(&'a str),
+}
+
+/// The writes that make `old` into `new`. Adds before it removes: cut short,
+/// it leaves more asked, not less.
+fn steps<'a>(old: &'a [String], new: &'a [String]) -> Vec<Step<'a>> {
+    let added = new.iter().filter(|ty| !old.contains(ty));
+    let removed = old.iter().filter(|ty| !new.contains(ty));
+    added
+        .map(|ty| Step::Add(ty))
+        .chain(removed.map(|ty| Step::Remove(ty)))
+        .collect()
+}
+
 fn replace(graph: &ConfigGraph, types: &[String]) -> Result<(), String> {
     let old = stored(graph)?;
-    for ty in types.iter().filter(|ty| !old.contains(ty)) {
-        let values = BTreeMap::from([("label".to_string(), Some(ty.clone()))]);
-        graph
-            .set_declared_connector(Scope::Installation, KIND, Some(ty), &values, &[], &[])
-            .map_err(|e| e.to_string())?;
-    }
-    for ty in old.iter().filter(|ty| !types.contains(ty)) {
-        graph
-            .remove_connector(Scope::Installation, KIND, Some(ty))
-            .map_err(|e| e.to_string())?;
+    for step in steps(&old, types) {
+        match step {
+            Step::Add(ty) => {
+                let values = BTreeMap::from([("label".to_string(), Some(ty.to_string()))]);
+                graph
+                    .set_declared_connector(Scope::Installation, KIND, Some(ty), &values, &[], &[])
+                    .map_err(|e| e.to_string())?;
+            }
+            Step::Remove(ty) => graph
+                .remove_connector(Scope::Installation, KIND, Some(ty))
+                .map(drop)
+                .map_err(|e| e.to_string())?,
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A change cut short leaves what was written so far.
+    #[test]
+    fn no_change_keeps_more_than_the_limit_on_the_way() {
+        let named = |prefix: &str, n: usize| -> Vec<String> {
+            (0..n).map(|i| format!("{prefix}{i}")).collect()
+        };
+        for (old, new) in [(50, 50), (30, 40), (60, 5)] {
+            let (old, new) = (named("Old", old), named("New", new));
+            let mut kept = old.len();
+            for step in steps(&old, &new) {
+                match step {
+                    Step::Add(_) => kept += 1,
+                    Step::Remove(_) => kept -= 1,
+                }
+                let adding = matches!(step, Step::Add(_));
+                assert!(!adding || kept <= MAX_TYPES, "{kept} kept: {step:?}");
+            }
+            assert_eq!(kept, new.len());
+        }
+    }
 }

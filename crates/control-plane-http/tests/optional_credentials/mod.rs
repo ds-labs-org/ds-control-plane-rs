@@ -80,7 +80,11 @@ async fn one_that_is_no_good_counts_as_missing() {
     let now = now_secs();
     let strange = json!({"iss": revoked.did(), "aud": cp.did, "iat": now, "exp": now + 300});
     let strange = revoked.sign(&strange);
-    revoked.other_presentations.lock().unwrap().push(strange);
+    revoked
+        .other_presentations
+        .lock()
+        .unwrap()
+        .push(json!(strange));
     assert!(!sees(&cp, &revoked).await);
 }
 
@@ -104,6 +108,125 @@ async fn a_required_one_that_is_no_good_is_still_refused() {
     let request = Some(catalog_request());
     let (status, _) = cp.dsp(&caller, "POST", "/catalog/request", request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The status of an answer where optional credentials are not asked for.
+async fn elsewhere(cp: &ControlPlane, caller: &Consumer) -> StatusCode {
+    cp.dsp(caller, "GET", "/negotiations/urn:uuid:p1", None)
+        .await
+        .0
+}
+
+/// EDC's hub sends JSON-LD credentials in a presentation of their own, a JSON
+/// object.
+#[tokio::test]
+async fn a_presentation_that_is_not_a_jwt_is_left_out() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer, &chamber], dir.path()).await;
+    let auditor = auditor(&issuer, &chamber).await;
+    let ld = json!({"type": "VerifiablePresentation", "proof": {}});
+    auditor.other_presentations.lock().unwrap().push(ld);
+    assert!(sees(&cp, &auditor).await);
+    assert_eq!(elsewhere(&cp, &auditor).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_credential_that_is_not_a_jwt_is_left_out() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer, &chamber], dir.path()).await;
+    let auditor = auditor(&issuer, &chamber).await;
+    let ld = json!({"type": ["VerifiableCredential", AUDITOR], "proof": {}});
+    auditor.other_credentials.lock().unwrap().push(ld);
+    assert!(sees(&cp, &auditor).await);
+    assert_eq!(elsewhere(&cp, &auditor).await, StatusCode::UNAUTHORIZED);
+}
+
+/// Callers give up after 10 s: an optional credential that can't be checked in
+/// time counts as missing, and the others still count.
+#[tokio::test]
+async fn a_silent_issuer_of_an_optional_credential_locks_no_one_out() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let slow = Issuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer, &chamber, &slow], dir.path()).await;
+    chamber.faults.silent_list.store(true, Ordering::SeqCst);
+    slow.faults.silent_document.store(true, Ordering::SeqCst);
+
+    let caller = auditor(&issuer, &chamber).await;
+    let other = slow.issue(caller.did(), AUDITOR);
+    caller.credentials.lock().unwrap().push(other);
+    let catalog = || async {
+        let asked = std::time::Instant::now();
+        let request = Some(catalog_request());
+        let (status, body) = cp.dsp(&caller, "POST", "/catalog/request", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(asked.elapsed() < Duration::from_secs(8));
+        body.to_string().contains(ORDERS)
+    };
+    assert!(!catalog().await);
+    let good = issuer.issue(caller.did(), AUDITOR);
+    caller.credentials.lock().unwrap().push(good);
+    assert!(catalog().await);
+}
+
+/// A caller can send any number of credentials that claim an optional type and
+/// a trusted issuer: they must not become as many requests.
+#[tokio::test]
+async fn each_issuer_is_asked_once_and_only_so_many_are_checked() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let down = Issuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer, &chamber, &down], dir.path()).await;
+    down.faults.down.store(true, Ordering::SeqCst);
+    let caller = auditor(&issuer, &chamber).await;
+    let good = caller.credentials.lock().unwrap().pop().unwrap();
+    let request = || async {
+        let request = Some(catalog_request());
+        let (status, body) = cp.dsp(&caller, "POST", "/catalog/request", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body.to_string().contains(ORDERS)
+    };
+    let fetches = |i: &Issuer| {
+        let faults = &i.faults;
+        let documents = faults.document_fetches.swap(0, Ordering::SeqCst);
+        (documents, faults.list_fetches.swap(0, Ordering::SeqCst))
+    };
+    let send = |others: &[String], last: &str| {
+        let membership = caller.credentials.lock().unwrap()[0].clone();
+        let all = [&[membership], others, &[last.to_string()]].concat();
+        *caller.credentials.lock().unwrap() = all;
+    };
+
+    // 49 that are no good, and one that is.
+    let forged: Vec<String> = [&chamber, &down]
+        .iter()
+        .flat_map(|named| {
+            let vc = named.issue(caller.did(), AUDITOR);
+            let (_, _, claims) = decode_jws_unverified(&vc).unwrap();
+            let forged = sign_jws(&claims, &caller.key.signing_key(), &named.key.own_key_id);
+            vec![forged; 25]
+        })
+        .take(49)
+        .collect();
+    fetches(&chamber);
+    send(&forged, &good);
+    assert!(request().await);
+    assert_eq!(fetches(&chamber), (1, 1));
+    assert_eq!(fetches(&down), (1, 0));
+
+    // Past the cap, even a good one is left out.
+    let one_more = [&forged[..], &forged[..1]].concat();
+    send(&one_more, &good);
+    assert!(!request().await);
+
+    // Several good ones share a list.
+    let more = [(); 3].map(|()| chamber.issue(caller.did(), AUDITOR));
+    fetches(&chamber);
+    send(&more, &good);
+    assert!(request().await);
+    assert_eq!(fetches(&chamber), (1, 1));
 }
 
 /// Nothing is asked that isn't used.

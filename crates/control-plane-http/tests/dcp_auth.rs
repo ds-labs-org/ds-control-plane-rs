@@ -7,6 +7,7 @@
 
 use std::io::Write;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,6 +56,28 @@ struct Issuer {
     list_url: String,
     /// The bits of its revocation list. Its credentials are all number 9.
     revoked: Arc<Mutex<Vec<u8>>>,
+    #[cfg_attr(not(feature = "optional-credentials"), allow(dead_code))]
+    faults: Faults,
+}
+
+/// What goes wrong at an issuer, and how often it was asked.
+#[derive(Clone, Default)]
+struct Faults {
+    /// Its DID document answers 503.
+    down: Arc<AtomicBool>,
+    /// Its DID document and its list never answer.
+    silent_document: Arc<AtomicBool>,
+    silent_list: Arc<AtomicBool>,
+    document_fetches: Arc<AtomicUsize>,
+    list_fetches: Arc<AtomicUsize>,
+}
+
+/// Counts a request, and never comes back if the server is `silent`.
+async fn asked(fetches: &AtomicUsize, silent: &AtomicBool) {
+    fetches.fetch_add(1, Ordering::SeqCst);
+    if silent.load(Ordering::SeqCst) {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl Issuer {
@@ -65,7 +88,10 @@ impl Issuer {
         let revoked = Arc::new(Mutex::new(vec![0u8; 131_072 / 8]));
         let (did, kid) = (key.own_did.clone(), key.own_key_id.clone());
         let (bits, signing_key) = (revoked.clone(), key.signing_key().clone());
+        let faults = Faults::default();
+        let (at_document, at_list) = (faults.clone(), faults.clone());
         let list = move || {
+            let faults = at_list.clone();
             let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
             gzip.write_all(&bits.lock().unwrap()).unwrap();
             let encoded = URL_SAFE_NO_PAD.encode(gzip.finish().unwrap());
@@ -79,14 +105,24 @@ impl Issuer {
                     "encodedList": format!("u{encoded}"),
                 },
             });
-            std::future::ready(sign_jws(&list, &signing_key, &kid))
+            let list = sign_jws(&list, &signing_key, &kid);
+            async move {
+                asked(&faults.list_fetches, &faults.silent_list).await;
+                list
+            }
         };
         let router = axum::Router::new()
             .route(
                 "/issuer/did.json",
                 get(move || {
-                    let doc = doc.clone();
-                    async move { Json(doc) }
+                    let (doc, faults) = (doc.clone(), at_document.clone());
+                    async move {
+                        asked(&faults.document_fetches, &faults.silent_document).await;
+                        match faults.down.load(Ordering::SeqCst) {
+                            true => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            false => Json(doc).into_response(),
+                        }
+                    }
                 }),
             )
             .route("/issuer/list", get(list));
@@ -95,6 +131,7 @@ impl Issuer {
             key,
             list_url: format!("http://{addr}/issuer/list"),
             revoked,
+            faults,
         }
     }
 
@@ -147,7 +184,9 @@ struct Consumer {
     /// The credential types its access tokens let a verifier read.
     granted: Arc<Mutex<Vec<String>>>,
     /// Sent with every presentation, whatever is asked.
-    other_presentations: Arc<Mutex<Vec<String>>>,
+    other_presentations: Arc<Mutex<Vec<Value>>>,
+    /// In its presentation as they are, whatever is asked.
+    other_credentials: Arc<Mutex<Vec<Value>>>,
     /// Every presentation query that passed the token checks.
     queries: Arc<Mutex<Vec<Value>>>,
     /// Every callback: (path, Authorization header, body).
@@ -169,6 +208,7 @@ impl Consumer {
             credentials: Arc::default(),
             granted: Arc::new(Mutex::new(vec![MEMBERSHIP.to_string()])),
             other_presentations: Arc::default(),
+            other_credentials: Arc::default(),
             queries: Arc::default(),
             callbacks: Arc::default(),
         };
@@ -375,7 +415,7 @@ async fn presentation_query(
         .collect();
     c.queries.lock().unwrap().push(query.clone());
     let held = c.credentials.lock().unwrap().clone();
-    let matched: Vec<Value> = held
+    let mut matched: Vec<Value> = held
         .into_iter()
         .filter(|vc| {
             let (_, _, p) = decode_jws_unverified(vc).unwrap();
@@ -393,6 +433,7 @@ async fn presentation_query(
             })
         })
         .collect();
+    matched.extend(c.other_credentials.lock().unwrap().clone());
     let now = now_secs();
     let vp = sign_jws(
         &json!({
@@ -410,7 +451,7 @@ async fn presentation_query(
         &c.key.signing_key(),
         &c.key.own_key_id,
     );
-    let mut presentations = vec![vp];
+    let mut presentations = vec![json!(vp)];
     presentations.extend(c.other_presentations.lock().unwrap().clone());
     Json(json!({
         "@context": ["https://w3id.org/dspace-dcp/v1.0/dcp.jsonld"],
