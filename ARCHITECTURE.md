@@ -583,10 +583,12 @@ the catalog, negotiations and transfer processes survive a restart
 (`crates/control-plane-http/tests/persistence.rs` drives the real router,
 restarts on the same directory and reads everything back, including
 negotiations a restart caught in flight, which are resumed). Unset, the
-store is in memory as before. An acknowledged change survives the process
-being killed, but not every write is fsynced (nor was it with RocksDB): a
-power loss or OS crash can lose the last ones, and the store then opens on
-an earlier, whole state. The storage is
+store is in memory as before. Every write is synced to disk (fsync)
+before it returns, so nothing is acknowledged to another participant that a
+power loss could undo. Only evictions of old records are not: the next write
+redoes one that is lost. If the sync fails (a full disk), the request fails
+although the change may be there; the store may then refuse writes until the
+server restarts. The storage is
 [oxnative](https://github.com/ds-labs-org/oxnative), in pure Rust, on by
 default through `control-plane-graph`'s own `oxnative` feature. Only the
 contreforts-ai fork of Oxigraph has it: the workspace's `[patch.crates-io]`
