@@ -725,6 +725,20 @@ async fn a_plain_http_data_plane_needs_the_insecure_setting() {
     }
 }
 
+/// The app on a store that was just dropped, which a background read may still
+/// hold for a moment. A process that stops leaves nothing behind.
+async fn reopened(config: Config) -> control_plane_http::App {
+    for _ in 0..200 {
+        match control_plane_http::build(config.clone()).await {
+            Err(e) if e.to_string().contains("already opened") => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            app => return app.unwrap(),
+        }
+    }
+    panic!("the store was never released");
+}
+
 /// What a stopped control plane still owed is done at the next start: a flow
 /// whose transfer has ended is closed, and a transfer whose consumer never
 /// got its address is terminated (the address is not stored).
@@ -735,7 +749,7 @@ async fn a_restart_ends_the_flows_left_over() {
     let kept = s.started().await;
     let ended = s.started().await;
     let untold = s.started().await;
-    // The last write of each start: one still running would hold the store.
+    // The last write of each start.
     for pid in [&kept, &ended, &untold] {
         s.wait_for_progress(pid, FlowProgress::Open).await;
     }
@@ -758,16 +772,7 @@ async fn a_restart_ends_the_flows_left_over() {
         consumer,
     } = s;
     drop(app);
-    // A task that was reading the store may hold it a little longer.
-    let mut tries = 0;
-    let app = loop {
-        match control_plane_http::build(config(Some(dir.path().join("store")))).await {
-            Ok(app) => break app,
-            Err(e) if tries == 100 => panic!("the store is still held: {e:#}"),
-            Err(_) => tries += 1,
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+    let app = reopened(config(Some(dir.path().join("store")))).await;
     let s = Setup {
         app,
         plane,
