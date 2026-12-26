@@ -1240,7 +1240,10 @@ async fn an_agreement_made_without_dcp_grants_nothing_once_dcp_is_on() {
         timestamp: chrono::Utc::now(),
         assigner: "urn:connector:ds-control-plane-rs".to_string(),
         assignee: "urn:uuid:old-c".to_string(),
-        permission: vec![],
+        permission: vec![control_plane_core::common::Rule {
+            action: "use".to_string(),
+            constraint: vec![],
+        }],
         prohibition: vec![],
         obligation: vec![],
     });

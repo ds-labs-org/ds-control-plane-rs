@@ -40,6 +40,7 @@ use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
 use control_plane_core::transfer::TransferState;
 use control_plane_graph::{ControlPlaneGraph, DataPlane};
 use control_plane_http::config::{Config, ManagementConfig, SignalingConfig};
+use control_plane_http::offers::CheckedLater;
 use control_plane_http::state::{SEED_DATASET_ID, SEED_OFFER_ID};
 use serde_json::{Value, json};
 
@@ -213,6 +214,7 @@ impl Connector {
                 dataspace_context: "test".to_string(),
                 insecure_http: true,
             }),
+            checked_later: CheckedLater::parse("purpose").unwrap(),
             ..Config::default()
         };
         let app = control_plane_http::build_with_listener(config, listener)
@@ -376,9 +378,16 @@ async fn we_transfer_from_edc(edc: &Edc) {
 }
 
 /// EDC asks for the offer we publish, and verifies our agreement as soon as it
-/// has it.
+/// has it. It sends a list of one value back as the value.
 async fn edc_negotiates_with_us(edc: &Edc) {
     let us = Connector::start(false).await;
+    let permission = json!([{"action": "use", "constraint": [
+        {"leftOperand": "purpose", "operator": "isAnyOf", "rightOperand": ["research"]},
+        {"leftOperand": "dateTime", "operator": "lt", "rightOperand": "2999-01-01T00:00:00Z"}
+    ]}]);
+    let mut dataset = us.graph.dataset(SEED_DATASET_ID).unwrap().unwrap();
+    dataset.has_policy[0].permission = serde_json::from_value(permission.clone()).unwrap();
+    us.graph.put_dataset(&dataset).unwrap();
     let request = json!({
         "@context": ["https://w3id.org/edc/connector/management/v2"],
         "@type": "ContractRequest",
@@ -386,7 +395,7 @@ async fn edc_negotiates_with_us(edc: &Edc) {
         "protocol": "dataspace-protocol-http:2025-1",
         "policy": {
             "@id": SEED_OFFER_ID, "@type": "Offer", "assigner": US,
-            "target": ASSET, "permission": [{"action": "use"}]
+            "target": ASSET, "permission": permission
         }
     });
     let path = "/api/management/v4/contractnegotiations";

@@ -398,10 +398,16 @@ optional).
 
 - **The offer sent is compared with the published ones**, and only the
   published terms can end in an agreement. Ids must be equal, rules may be in
-  another order, `odrl:` prefixes don't count.
+  another order, `odrl:` prefixes don't count. Nor does the way an operand is
+  written: EDC sends `["x"]` back as `"x"`, and `true` as `"true"`.
+- **Terms the model can't hold are not published**: `push` and `update` refuse
+  an offer with an `assignee`, a `duty` or any other key that would be left out,
+  since the offer published would be another one.
 - **Every action the permissions name must be allowed**, since agreeing gives
-  them all. Actions are declared as included in `use` (`sell` and `give` in
-  `transfer`), so that a prohibition of `use` also forbids `read`.
+  them all, and there must be one. Actions are declared with those that ODRL
+  includes them in (`display` in `play`, then `use`), so that a prohibition of
+  `use` also forbids `read`. The other way round it doesn't: "use, but don't
+  distribute" is agreed to, and the prohibition is for the data plane to apply.
 - **What can't be checked is refused**: an unknown operand, an operator or a
   value that doesn't fit, any obligation, and conditions about the caller with
   DCP off, where "not this participant" would be true of everyone. A published

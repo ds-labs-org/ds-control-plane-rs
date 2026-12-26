@@ -2,7 +2,7 @@
 //! ([`crate::access`]) and for the offers ([`crate::offers`]).
 //! `ds-odrl-engine-rs` decides; this gives it what it compares.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
 use control_plane_core::common::Constraint;
 use control_plane_core::consumer::term;
 use control_plane_dcp::VerifiedCredential;
@@ -89,6 +89,13 @@ fn utc(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// Whether the engine reads `date` once written by [`utc`]: it takes one it
+/// can't as a condition that isn't met, which would undo a prohibition.
+fn readable(date: DateTime<Utc>) -> bool {
+    let leap_second = date.nanosecond() >= 1_000_000_000;
+    (0..=9999).contains(&date.year()) && !leap_second
+}
+
 /// `c` for the engine, in a permission if it `permits`, else in a prohibition;
 /// or why it can't be judged as written.
 pub fn constraint(c: &Constraint, permits: bool) -> Result<odrl_engine::Constraint, String> {
@@ -115,8 +122,12 @@ pub fn constraint(c: &Constraint, permits: bool) -> Result<odrl_engine::Constrai
                 _ => return refuse("a date is compared with lt, lteq, gt or gteq"),
             };
             match right.as_str().map(DateTime::parse_from_rfc3339) {
-                Some(Ok(date)) => (operator, utc(date.to_utc())),
-                _ => return refuse("not a date and time with its offset (RFC 3339)"),
+                Some(Ok(date)) if readable(date.to_utc()) => (operator, utc(date.to_utc())),
+                _ => {
+                    return refuse(
+                        "not a date and time with its offset (RFC 3339), of the years 0 to 9999",
+                    );
+                }
             }
         }
         PARTICIPANT | CREDENTIAL_TYPE | CREDENTIAL_ISSUER | CREDENTIAL => {

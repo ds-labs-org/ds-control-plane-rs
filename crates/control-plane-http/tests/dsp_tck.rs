@@ -124,7 +124,10 @@ fn tck_agreement_negotiation() -> ContractNegotiation {
         timestamp: chrono::Utc::now(),
         assigner: "urn:connector:ds-control-plane-rs".to_string(),
         assignee: "urn:uuid:control-plane-rs-tck-consumer".to_string(),
-        permission: vec![],
+        permission: vec![control_plane_core::common::Rule {
+            action: "use".to_string(),
+            constraint: vec![],
+        }],
         prohibition: vec![],
         obligation: vec![],
     });

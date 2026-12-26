@@ -49,6 +49,8 @@ impl CheckedLater {
 pub enum Refusal {
     /// The dataset has no offer with this id and these terms.
     NotPublished,
+    /// It has no permission, so there is nothing to agree to.
+    PermitsNothing,
     /// It has a condition that can't be judged.
     Unsupported(String),
     /// The caller doesn't meet its conditions, or not now.
@@ -59,6 +61,7 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotPublished => f.write_str("the dataset has no such offer with these terms"),
+            Self::PermitsNothing => f.write_str("it permits nothing"),
             Self::Unsupported(why) => write!(f, "a condition can't be checked: {why}"),
             Self::NotMet => f.write_str("the conditions are not met"),
         }
@@ -105,6 +108,9 @@ fn met(
     later: &CheckedLater,
     now: DateTime<Utc>,
 ) -> Result<(), Refusal> {
+    if permissions.is_empty() {
+        return Err(Refusal::PermitsNothing);
+    }
     if let Some(duty) = obligations.iter().find(|o| !later.has(&o.action)) {
         return Err(Refusal::Unsupported(format!("the duty '{}'", duty.action)));
     }
@@ -136,7 +142,7 @@ fn met(
     };
     let actions: BTreeSet<&str> = permissions.iter().map(|p| term(&p.action)).collect();
     let named = permissions.iter().chain(prohibitions);
-    let named: BTreeSet<&str> = named.map(|r| term(&r.action)).collect();
+    let named: BTreeSet<&str> = named.flat_map(|r| included_in(term(&r.action))).collect();
     for action in actions {
         let answer = evaluate_request(&Request {
             dataset_id: dataset.to_string(),
@@ -166,17 +172,27 @@ fn met(
     Ok(())
 }
 
-/// `action` with the one ODRL includes it in: a prohibition of `use` is one of
+/// The action that ODRL includes `action` in: a prohibition of `use` is one of
 /// `read` too.
-fn declared(action: &str) -> WireActionDecl {
-    let parent = match action {
+fn parent(action: &str) -> Option<&'static str> {
+    match action {
         "use" | "transfer" => None,
         "sell" | "give" => Some("transfer"),
+        "display" => Some("play"),
+        "extract" => Some("reproduce"),
         _ => Some("use"),
-    };
+    }
+}
+
+/// `action`, then every action it is included in, however far.
+fn included_in(action: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(action), |a| parent(a))
+}
+
+fn declared(action: &str) -> WireActionDecl {
     WireActionDecl {
         id: action.to_string(),
-        included_in: parent.map(|id| WireNodeRef { id: id.to_string() }),
+        included_in: parent(action).map(|id| WireNodeRef { id: id.to_string() }),
     }
 }
 
@@ -341,6 +357,45 @@ mod tests {
         assert_eq!(judged(offer("use", others), &member(), ""), Ok(()));
     }
 
+    /// Through every action between the two.
+    #[test]
+    fn a_prohibition_includes_what_odrl_says_it_does() {
+        for (permitted, prohibited) in [
+            ("display", "play"),
+            ("extract", "reproduce"),
+            ("display", "use"),
+            ("extract", "odrl:use"),
+            ("sell", "transfer"),
+        ] {
+            let terms = json!({"permission": [{"action": permitted}], "prohibition": [{"action": prohibited}]});
+            let answer = judged(terms, &member(), "");
+            assert_eq!(answer, Err(Refusal::NotMet), "{permitted}, {prohibited}");
+        }
+        let apart = json!({"permission": [{"action": "display"}], "prohibition": [{"action": "reproduce"}]});
+        assert_eq!(judged(apart, &member(), ""), Ok(()));
+    }
+
+    /// "Use, but don't distribute" can be agreed to: the agreement says so.
+    #[test]
+    fn a_narrower_prohibition_is_kept_in_the_agreement() {
+        let terms =
+            json!({"permission": [{"action": "use"}], "prohibition": [{"action": "distribute"}]});
+        assert_eq!(judged(terms, &member(), ""), Ok(()));
+    }
+
+    #[test]
+    fn what_permits_nothing_is_refused() {
+        let terms = json!({"prohibition": [{"action": "use"}]});
+        assert_eq!(judged(terms, &member(), ""), Err(Refusal::PermitsNothing));
+        let agreement = serde_json::from_value(json!({
+            "@id": "a", "target": DATASET, "timestamp": "2026-12-24T00:00:00Z",
+            "assigner": "p", "assignee": "c", "prohibition": [{"action": "use"}]
+        }));
+        let later = CheckedLater::default();
+        let answer = still_met(&agreement.unwrap(), &member(), &later, now());
+        assert_eq!(answer, Err(Refusal::PermitsNothing));
+    }
+
     #[test]
     fn what_cannot_be_judged_is_refused_unless_it_is_checked_later() {
         let purpose = json!([when("purpose", "eq", json!("research"))]);
@@ -370,6 +425,10 @@ mod tests {
         for wrong in [
             when("dateTime", "eq", json!("2026-06-02T00:00:00Z")),
             when("dateTime", "lt", json!("tomorrow")),
+            // Dates the engine can't read, which it takes as a condition not met.
+            when("dateTime", "lt", json!("9999-12-31T23:59:59-05:00")),
+            when("dateTime", "gt", json!("0000-01-01T00:00:00+05:00")),
+            when("dateTime", "lt", json!("2030-12-31T23:59:60Z")),
             when("participant", "like", json!("did:web:me")),
         ] {
             let terms = json!({"permission": [{"action": "use"}], "prohibition": [may("use", json!([wrong]))]});

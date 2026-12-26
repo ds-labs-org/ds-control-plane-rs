@@ -258,8 +258,12 @@ A contract request is accepted if:
 
 - its dataset exists (404 otherwise);
 - the dataset has an offer with the same `@id` and the same rules, in any order;
-- the caller meets the conditions, for every action the offer permits. A
-  prohibition wins over a permission.
+- it permits something, and the caller meets the conditions for every action it
+  permits. A prohibition wins over a permission for the same action, or for one
+  that ODRL includes in it: a prohibition of `use` is also one of `read`.
+  A prohibition of less than what is permitted ("use, but don't distribute") doesn't
+  stop the agreement, which keeps it. This control plane doesn't enforce it: your
+  data planes do, or you.
 
 Anything else is a 400 that says which of these failed, and nothing is stored.
 There are no counter-offers. The conditions of an agreement are checked again
@@ -278,7 +282,8 @@ you name the term in `OFFER_TERMS_CHECKED_LATER`, a list separated by commas:
 OFFER_TERMS_CHECKED_LATER=purpose,delete
 ```
 
-The offer is then accepted and the agreement keeps the condition. This control
+The offer is then accepted and the agreement keeps the condition. A prohibition
+with such a condition is not applied at all here, whatever its other ones. This control
 plane never checks it: name only what your data planes, or you, do check. The
 terms are constraints' `leftOperand`s and obligations' `action`s.
 
