@@ -21,6 +21,7 @@ pub mod negotiation;
 pub mod offers;
 #[cfg(feature = "optional-credentials")]
 pub mod optional;
+pub mod settings;
 pub mod signaling;
 pub mod state;
 pub mod transfer;

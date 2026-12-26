@@ -13,8 +13,6 @@ members = [
 # vendor/contreforts-core and vendor/contreforts-config (git submodules)
 # inherit `version`/`edition` via `.workspace = true`: upstream ships them to
 # be vendored as members of a consuming workspace, never built standalone.
-# contreforts-config is only used by control-plane-http's feature
-# `optional-credentials`.
 
 [workspace.package]
 version = "0.1.0"
@@ -58,7 +56,7 @@ odrl-engine = { package = "engine", git = "https://github.com/ds-labs-org/ds-odr
 # fork below has.
 oxigraph = { version = "0.5", default-features = false }
 async-trait = "0.1"
-# This control plane's own configuration (feature `optional-credentials`).
+# This control plane's own settings and secrets.
 contreforts-config = { path = "vendor/contreforts-config" }
 contreforts-core = { path = "vendor/contreforts-core" }
 # Required only because the vendored crates inherit these via

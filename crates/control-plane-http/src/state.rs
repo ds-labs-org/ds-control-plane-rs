@@ -68,14 +68,16 @@ impl AppState {
         };
         #[cfg(feature = "optional-credentials")]
         let optional = crate::optional::OptionalCredentials::open(
-            config.config_store_path.as_deref(),
+            config.settings.as_ref(),
             dcp.as_ref().map_or(&[], |dcp| dcp.required_types()),
         )?;
         #[cfg(not(feature = "optional-credentials"))]
-        anyhow::ensure!(
-            config.config_store_path.is_none(),
-            "CONFIG_STORE_PATH is set, but this build would ignore the optional credentials kept there: build with the feature optional-credentials"
-        );
+        if let Some(settings) = &config.settings {
+            anyhow::ensure!(
+                !settings.has_optional_credentials()?,
+                "CONFIG_STORE_PATH has optional credentials, which this build would ignore: build with the feature optional-credentials"
+            );
+        }
         let graph = match &config.store_path {
             Some(path) => ControlPlaneGraph::open(path)?,
             None => ControlPlaneGraph::open_in_memory()?,

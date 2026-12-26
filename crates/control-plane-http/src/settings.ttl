@@ -1,0 +1,34 @@
+# The settings of the connector, each named as the variable that
+# `ds-control-plane-rs config import` reads it from: `cp:dcpStsUrl` is
+# `DCP_STS_URL`. What they mean is in the README.
+@prefix sh:          <http://www.w3.org/ns/shacl#> .
+@prefix xsd:         <http://www.w3.org/2001/XMLSchema#> .
+@prefix contreforts: <https://contreforts.ds-labs.org/ontologies/declaration#> .
+@prefix cp:          <https://ds42.org/ontologies/ds-control-plane-rs/config#> .
+
+cp:ControlPlaneSettingsShape a sh:NodeShape ;
+    sh:targetClass cp:ControlPlaneSettings ;
+    sh:property [ sh:path cp:port ; sh:name "PORT" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:agentId ; sh:name "AGENT_ID" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:baseUrl ; sh:name "BASE_URL" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dspPath ; sh:name "DSP_PATH" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:graphStorePath ; sh:name "GRAPH_STORE_PATH" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:offerTermsCheckedLater ; sh:name "OFFER_TERMS_CHECKED_LATER" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpDid ; sh:name "DCP_DID" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpStsUrl ; sh:name "DCP_STS_URL" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpStsClientId ; sh:name "DCP_STS_CLIENT_ID" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpStsClientSecret ; sh:name "DCP_STS_CLIENT_SECRET" ; sh:datatype xsd:string ; sh:maxCount 1 ;
+                  contreforts:secret true ] ;
+    sh:property [ sh:path cp:dcpPresentedScopes ; sh:name "DCP_PRESENTED_SCOPES" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpTrustedIssuers ; sh:name "DCP_TRUSTED_ISSUERS" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpRequiredScopes ; sh:name "DCP_REQUIRED_SCOPES" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpAllowedHosts ; sh:name "DCP_ALLOWED_HOSTS" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:dcpInsecureHttp ; sh:name "DCP_INSECURE_HTTP" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:signalingBind ; sh:name "SIGNALING_BIND" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:signalingToken ; sh:name "SIGNALING_TOKEN" ; sh:datatype xsd:string ; sh:maxCount 1 ;
+                  contreforts:secret true ] ;
+    sh:property [ sh:path cp:signalingDataspaceContext ; sh:name "SIGNALING_DATASPACE_CONTEXT" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:signalingInsecureHttp ; sh:name "SIGNALING_INSECURE_HTTP" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:managementBind ; sh:name "MANAGEMENT_BIND" ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path cp:managementToken ; sh:name "MANAGEMENT_TOKEN" ; sh:datatype xsd:string ; sh:maxCount 1 ;
+                  contreforts:secret true ] .
