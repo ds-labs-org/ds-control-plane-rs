@@ -61,6 +61,12 @@ jobs:
       - name: Run tests (with optional credentials)
         run: cargo test -p control-plane-dcp -p control-plane-http --features control-plane-http/optional-credentials
 
+      - name: Run clippy (optional credentials without VC 1.1)
+        run: cargo clippy -p control-plane-dcp -p control-plane-http --all-targets --no-default-features --features control-plane-http/optional-credentials -- -D warnings
+
+      - name: Run tests (optional credentials without VC 1.1)
+        run: cargo test -p control-plane-dcp -p control-plane-http --no-default-features --features control-plane-http/optional-credentials
+
   dsp-tck:
     name: Dataspace Protocol TCK (documented scope)
     runs-on: ubuntu-latest

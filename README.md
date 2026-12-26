@@ -272,9 +272,14 @@ curl -X PUT $api/optional-credentials -H "Authorization: Bearer $MANAGEMENT_TOKE
 
 - They are asked only where an access policy applies: the catalog, a dataset by
   id, and a contract request. The required ones are asked everywhere.
-- One that is revoked, expired, from an issuer that isn't trusted, or whose
-  status can't be read counts as missing, with a line in the log. A required one
-  is still refused.
+- One that is revoked, expired, from an issuer that isn't trusted, not a JWT, or
+  whose status can't be read counts as missing, with a line in the log. A
+  required one is still refused.
+- They have 3 s in all to be checked, and 50 per request at most are: the rest
+  count as missing.
+- `DCP_TRUSTED_ISSUERS` is one list: an issuer added for an optional type is
+  trusted for the required types too. So a policy should name the issuer too
+  (the `credential` operand, `Type@issuer`), not the type alone.
 - **The caller must let this connector read it.** Its access token names the
   types it grants: `DCP_PRESENTED_SCOPES` for this control plane as a caller, the
   default scopes for EDC. One that isn't granted looks like one it doesn't have.

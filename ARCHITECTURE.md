@@ -323,10 +323,11 @@ the Provider is, not its credentials. Only `did:web`. Only JWT VCs and VPs, no L
 trusted issuer is trusted for every credential type. A DID document's
 `id` is not compared with the DID (`dcp_core::DidDocument` does not read
 it), and VP/VC keys need only be in `verificationMethod`, not under
-`assertionMethod`. Nothing is cached: each DSP request resolves the
-Consumer's DID, queries its Credential Service, and resolves the DID and
-fetches the status list of each credential's issuer (so a revocation counts from
-the next request; EDC caches lists), and each message sent asks for a token. The
+`assertionMethod`. Nothing is kept between requests: each DSP request resolves
+the Consumer's DID, queries its Credential Service, and resolves the DID and
+fetches the status list of each credential's issuer, each once (so a revocation
+counts from the next request; EDC caches lists), and each message sent asks for
+a token. The
 jti cache is in memory and capped, so it forgets on restart.
 
 ## Who sees a dataset
@@ -368,9 +369,13 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   token grants and leaves the rest out, so asking for more refuses no one (EDC's
   hub 1.0.0 and `ds-identity-hub-rs` both do).
 - **What is left out**: a credential that fails a check and claims an optional
-  type and no required one, and a presentation of a data model this build
-  doesn't support (a hub sends one per data model, so asking for more can bring
-  one). Any other failure still refuses the caller.
+  type and no required one, and, when optional types are asked, a presentation or
+  credential that isn't a JWT and a presentation of a data model this build
+  doesn't support (a hub sends one per data model or format, so asking for more
+  can bring one). Any other failure still refuses the caller.
+- **Bounded**, since a caller chooses what it sends and gives up after 10 s:
+  optional credentials are checked after the others, 10 at a time, with 3 s for
+  all and 50 at most.
 - **Only where it is used.** The catalog and contract request routes have a layer
   of their own (`auth::authenticate_for_access`); the others, transfers included,
   ask for the required scopes only.
