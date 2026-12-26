@@ -7,17 +7,20 @@ members = [
     "crates/control-plane-http",
     "crates/control-plane-dcp",
     "vendor/contreforts-core",
+    "vendor/contreforts-config",
 ]
 
-# vendor/contreforts-core (a git submodule) inherits `version`/`edition`
-# via `.workspace = true`: upstream ships it to be vendored as a member of
-# a consuming workspace, never built standalone. Same arrangement, and the
-# same pinned commit, as ds-identity-hub-rs and ds-sql-dps-rs.
+# vendor/contreforts-core and vendor/contreforts-config (git submodules)
+# inherit `version`/`edition` via `.workspace = true`: upstream ships them to
+# be vendored as members of a consuming workspace, never built standalone.
+# contreforts-config is only used by control-plane-http's feature
+# `optional-credentials`.
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+authors = ["DS Labs"]
 repository = "https://github.com/ds-labs-org/ds-control-plane-rs"
 
 [workspace.dependencies]
@@ -26,6 +29,7 @@ serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
@@ -54,7 +58,10 @@ odrl-engine = { package = "engine", git = "https://github.com/ds-labs-org/ds-odr
 # fork below has.
 oxigraph = { version = "0.5", default-features = false }
 async-trait = "0.1"
-# Required only because vendor/contreforts-core inherits these via
+# This control plane's own configuration (feature `optional-credentials`).
+contreforts-config = { path = "vendor/contreforts-config" }
+contreforts-core = { path = "vendor/contreforts-core" }
+# Required only because the vendored crates inherit these via
 # `.workspace = true`; not used directly by this project's own crates.
 dirs = "5"
 urlencoding = "2"

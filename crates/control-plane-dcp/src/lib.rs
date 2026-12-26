@@ -272,6 +272,23 @@ impl Dcp {
             .await?;
         Ok((verified, credentials))
     }
+
+    /// [`Self::authenticate`], asking also for credentials of the `optional`
+    /// types. The caller may do without: one that is missing, fails a check or
+    /// isn't checked in time (3 s for all; 50 at most are checked) is not
+    /// among those returned.
+    #[cfg(feature = "optional-credentials")]
+    pub async fn authenticate_asking(
+        &self,
+        authorization: Option<&str>,
+        optional: &[String],
+    ) -> Result<(VerifiedToken, Vec<VerifiedCredential>), DcpError> {
+        let verified = self.verify_self_issued_token(authorization).await?;
+        let credentials = self
+            .query_credentials(&verified, &self.config.required_scopes, optional)
+            .await?;
+        Ok((verified, credentials))
+    }
 }
 
 #[cfg(test)]

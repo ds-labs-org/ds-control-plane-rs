@@ -7,6 +7,7 @@
 
 use std::io::Write;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ use serde_json::{Value, json};
 
 #[cfg(feature = "catalog-access-policy")]
 mod catalog_access;
+#[cfg(feature = "optional-credentials")]
+mod optional_credentials;
 
 const DSP: &str = "/dsp/2025-1";
 const MEMBERSHIP: &str = "MembershipCredential";
@@ -53,6 +56,28 @@ struct Issuer {
     list_url: String,
     /// The bits of its revocation list. Its credentials are all number 9.
     revoked: Arc<Mutex<Vec<u8>>>,
+    #[cfg_attr(not(feature = "optional-credentials"), allow(dead_code))]
+    faults: Faults,
+}
+
+/// What goes wrong at an issuer, and how often it was asked.
+#[derive(Clone, Default)]
+struct Faults {
+    /// Its DID document answers 503.
+    down: Arc<AtomicBool>,
+    /// Its DID document and its list never answer.
+    silent_document: Arc<AtomicBool>,
+    silent_list: Arc<AtomicBool>,
+    document_fetches: Arc<AtomicUsize>,
+    list_fetches: Arc<AtomicUsize>,
+}
+
+/// Counts a request, and never comes back if the server is `silent`.
+async fn asked(fetches: &AtomicUsize, silent: &AtomicBool) {
+    fetches.fetch_add(1, Ordering::SeqCst);
+    if silent.load(Ordering::SeqCst) {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl Issuer {
@@ -63,7 +88,10 @@ impl Issuer {
         let revoked = Arc::new(Mutex::new(vec![0u8; 131_072 / 8]));
         let (did, kid) = (key.own_did.clone(), key.own_key_id.clone());
         let (bits, signing_key) = (revoked.clone(), key.signing_key().clone());
+        let faults = Faults::default();
+        let (at_document, at_list) = (faults.clone(), faults.clone());
         let list = move || {
+            let faults = at_list.clone();
             let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
             gzip.write_all(&bits.lock().unwrap()).unwrap();
             let encoded = URL_SAFE_NO_PAD.encode(gzip.finish().unwrap());
@@ -77,14 +105,24 @@ impl Issuer {
                     "encodedList": format!("u{encoded}"),
                 },
             });
-            std::future::ready(sign_jws(&list, &signing_key, &kid))
+            let list = sign_jws(&list, &signing_key, &kid);
+            async move {
+                asked(&faults.list_fetches, &faults.silent_list).await;
+                list
+            }
         };
         let router = axum::Router::new()
             .route(
                 "/issuer/did.json",
                 get(move || {
-                    let doc = doc.clone();
-                    async move { Json(doc) }
+                    let (doc, faults) = (doc.clone(), at_document.clone());
+                    async move {
+                        asked(&faults.document_fetches, &faults.silent_document).await;
+                        match faults.down.load(Ordering::SeqCst) {
+                            true => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            false => Json(doc).into_response(),
+                        }
+                    }
                 }),
             )
             .route("/issuer/list", get(list));
@@ -93,6 +131,7 @@ impl Issuer {
             key,
             list_url: format!("http://{addr}/issuer/list"),
             revoked,
+            faults,
         }
     }
 
@@ -103,11 +142,16 @@ impl Issuer {
     /// A VC 2.0 credential of `ty` for `subject`, shaped like the identity
     /// hub's.
     fn issue(&self, subject: &str, ty: &str) -> String {
+        self.issue_types(subject, &[ty])
+    }
+
+    fn issue_types(&self, subject: &str, types: &[&str]) -> String {
         let now = now_secs();
+        let all_types = [&["VerifiableCredential"], types].concat();
         let payload = json!({
             "@context": [VC2],
             "id": format!("urn:uuid:{}", uuid::Uuid::new_v4()),
-            "type": ["VerifiableCredential", ty],
+            "type": all_types,
             "issuer": self.did(),
             // EDC refuses a credential without a date, or whose subject has no
             // claims.
@@ -137,6 +181,12 @@ struct Consumer {
     base: String,
     /// The JWT VCs its Credential Service holds.
     credentials: Arc<Mutex<Vec<String>>>,
+    /// The credential types its access tokens let a verifier read.
+    granted: Arc<Mutex<Vec<String>>>,
+    /// Sent with every presentation, whatever is asked.
+    other_presentations: Arc<Mutex<Vec<Value>>>,
+    /// In its presentation as they are, whatever is asked.
+    other_credentials: Arc<Mutex<Vec<Value>>>,
     /// Every presentation query that passed the token checks.
     queries: Arc<Mutex<Vec<Value>>>,
     /// Every callback: (path, Authorization header, body).
@@ -156,6 +206,9 @@ impl Consumer {
             key: DcpKeyPair::generate(did_on(host, addr, "consumer")),
             base: format!("http://{host}:{}", addr.port()),
             credentials: Arc::default(),
+            granted: Arc::new(Mutex::new(vec![MEMBERSHIP.to_string()])),
+            other_presentations: Arc::default(),
+            other_credentials: Arc::default(),
             queries: Arc::default(),
             callbacks: Arc::default(),
         };
@@ -190,12 +243,16 @@ impl Consumer {
     /// the verifier to present) in its `token` claim.
     fn claims(&self, audience: &str) -> Value {
         let now = now_secs();
+        let granted = self.granted.lock().unwrap().clone();
+        let scopes = granted
+            .iter()
+            .map(|ty| format!("org.eclipse.dspace.dcp.vc.type:{ty}:read"));
         let access_token = sign_jws(
             &json!({
                 "iss": self.did(),
                 "sub": audience,
                 "aud": self.did(),
-                "scope": format!("org.eclipse.dspace.dcp.vc.type:{MEMBERSHIP}:read"),
+                "scope": scopes.collect::<Vec<_>>().join(" "),
                 "iat": now,
                 "exp": now + 300,
                 "jti": uuid::Uuid::new_v4().to_string(),
@@ -294,7 +351,8 @@ async fn sts_token(
 /// resolved `iss` DID listed for capabilityInvocation, `iss` = `sub`, `aud`
 /// this holder, not expired, the nested access token ours and bound to
 /// the verifier), then answers with a VP of the credentials of the
-/// requested types, signed by the holder, `aud` the verifier.
+/// requested types, signed by the holder, `aud` the verifier. Those the access
+/// token doesn't grant are left out, without a word.
 async fn presentation_query(
     State(c): State<Consumer>,
     headers: HeaderMap,
@@ -344,6 +402,8 @@ async fn presentation_query(
     if query["type"] != "PresentationQueryMessage" {
         return (StatusCode::BAD_REQUEST, "type").into_response();
     }
+    let (_, _, access) = decode_jws_unverified(nested).unwrap();
+    let granted = access["scope"].as_str().unwrap_or_default().to_string();
     let requested: Vec<String> = query["scope"]
         .as_array()
         .into_iter()
@@ -351,10 +411,11 @@ async fn presentation_query(
         .filter_map(|s| s.as_str())
         .filter_map(|s| s.strip_prefix("org.eclipse.dspace.dcp.vc.type:"))
         .map(|s| s.split(':').next().unwrap().to_string())
+        .filter(|ty| granted.contains(&format!(":{ty}:")))
         .collect();
     c.queries.lock().unwrap().push(query.clone());
     let held = c.credentials.lock().unwrap().clone();
-    let matched: Vec<Value> = held
+    let mut matched: Vec<Value> = held
         .into_iter()
         .filter(|vc| {
             let (_, _, p) = decode_jws_unverified(vc).unwrap();
@@ -372,6 +433,7 @@ async fn presentation_query(
             })
         })
         .collect();
+    matched.extend(c.other_credentials.lock().unwrap().clone());
     let now = now_secs();
     let vp = sign_jws(
         &json!({
@@ -389,10 +451,12 @@ async fn presentation_query(
         &c.key.signing_key(),
         &c.key.own_key_id,
     );
+    let mut presentations = vec![json!(vp)];
+    presentations.extend(c.other_presentations.lock().unwrap().clone());
     Json(json!({
         "@context": ["https://w3id.org/dspace-dcp/v1.0/dcp.jsonld"],
         "type": "PresentationResponseMessage",
-        "presentation": [vp],
+        "presentation": presentations,
     }))
     .into_response()
 }
@@ -1777,7 +1841,9 @@ async fn manage(cp: &ControlPlane, method: &str, path: &str, body: Value) -> (u1
     let request = cp.http.request(method.parse().unwrap(), url);
     let request = request.bearer_auth(MANAGEMENT_TOKEN).json(&body);
     let answer = request.send().await.unwrap();
-    (answer.status().as_u16(), answer.json().await.unwrap())
+    let status = answer.status().as_u16();
+    // axum refuses a body of another shape in plain text.
+    (status, answer.json().await.unwrap_or(Value::Null))
 }
 
 /// The caller did nothing wrong: a 401 would end its process.

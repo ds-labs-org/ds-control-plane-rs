@@ -100,11 +100,12 @@ crates/
                         in-process instance of this server.
 vendor/
   contreforts-core/     Git submodule (pinned), as in ds-identity-hub-rs.
+  contreforts-config/   Git submodule (pinned), for `optional-credentials`.
 ```
 
 ## Building and testing
 
-`vendor/contreforts-core` is a git submodule: clone with
+`vendor/contreforts-core` and `vendor/contreforts-config` are git submodules: clone with
 `--recurse-submodules`, or run `git submodule update --init` first. It
 needs Rust 1.90.
 
@@ -239,10 +240,53 @@ here. The operands are:
 
 Anything else in a policy is refused with a 400, so that none is weaker than it
 reads. The only credentials known are those of `DCP_REQUIRED_SCOPES`, which every
-caller must have. Don't prohibit a credential type: its holder may not show it.
+caller must have, and the optional ones below. A policy that tests another type
+is accepted, with a warning in the log.
+
+A caller chooses which credentials it shows, so no rule may favour whoever lacks
+one. On the three credential operands, a permission takes `eq`, `isAnyOf` and
+`isAllOf` only, and a prohibition `neq` and `isNoneOf` only ("prohibited unless
+it has..."). Others are refused, and one already stored hides its datasets.
 
 A build without the feature refuses to start on a store that holds access
 policies.
+
+### Credentials a caller may do without
+
+```sh
+cargo build --release -p control-plane-http --features optional-credentials
+```
+
+This includes `catalog-access-policy`. Callers are then asked for more
+credentials than the required ones, for access policies to test. Whoever doesn't
+show one is not turned away: they only don't see the datasets that need it.
+
+Set `CONFIG_STORE_PATH` to a directory of its own, where
+[`contreforts-config`](https://github.com/contreforts-ai/contreforts-config)
+keeps the list, and write it through the management API. It applies from the next
+request on:
+
+```sh
+curl -X PUT $api/optional-credentials -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' -d '{"credentialTypes": ["AuditorCredential"]}'
+```
+
+- They are asked only where an access policy applies: the catalog, a dataset by
+  id, and a contract request. The required ones are asked everywhere.
+- One that is revoked, expired, from an issuer that isn't trusted, not a JWT, or
+  whose status can't be read counts as missing, with a line in the log. A
+  required one is still refused.
+- They have 3 s in all to be checked, and 50 per request at most are: the rest
+  count as missing.
+- `DCP_TRUSTED_ISSUERS` is one list: an issuer added for an optional type is
+  trusted for the required types too. So a policy should name the issuer too
+  (the `credential` operand, `Type@issuer`), not the type alone.
+- **The caller must let this connector read it.** Its access token names the
+  types it grants: `DCP_PRESENTED_SCOPES` for this control plane as a caller, the
+  default scopes for EDC. One that isn't granted looks like one it doesn't have.
+- A type can't be both required and optional. The list has 50 types at most,
+  since EDC's hub refuses a query of more than 100 scopes by default.
+
+A build without the feature refuses to start with `CONFIG_STORE_PATH` set.
 
 ### Exchanges with EDC 1.0.0
 

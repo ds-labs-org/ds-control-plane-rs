@@ -323,10 +323,11 @@ the Provider is, not its credentials. Only `did:web`. Only JWT VCs and VPs, no L
 trusted issuer is trusted for every credential type. A DID document's
 `id` is not compared with the DID (`dcp_core::DidDocument` does not read
 it), and VP/VC keys need only be in `verificationMethod`, not under
-`assertionMethod`. Nothing is cached: each DSP request resolves the
-Consumer's DID, queries its Credential Service, and resolves the DID and
-fetches the status list of each credential's issuer (so a revocation counts from
-the next request; EDC caches lists), and each message sent asks for a token. The
+`assertionMethod`. Nothing is kept between requests: each DSP request resolves
+the Consumer's DID, queries its Credential Service, and resolves the DID and
+fetches the status list of each credential's issuer, each once (so a revocation
+counts from the next request; EDC caches lists), and each message sent asks for
+a token. The
 jti cache is in memory and capped, so it forgets on restart.
 
 ## Who sees a dataset
@@ -354,8 +355,38 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   points at with `dscp:accessPolicy`. Pushing the dataset again keeps the link,
   removing it drops it. The Contreforts connector shows neither.
 - **Not covered**: whether the caller is a service or an agent, its persona or
-  its tool (no credential defines them yet), and credentials beyond the required
-  ones, which are never asked for.
+  its tool (no credential defines them yet).
+
+### Optional credentials
+
+**2026-12-26.** Feature `optional-credentials`, off by default; it brings
+`catalog-access-policy`. The verifier's part is in `control-plane-dcp`
+(`Dcp::authenticate_asking`), the setting's in
+`crates/control-plane-http/src/optional.rs`.
+
+- **One query.** The required and optional scopes go in the same
+  `PresentationQueryMessage`. A Credential Service answers with what the access
+  token grants and leaves the rest out, so asking for more refuses no one (EDC's
+  hub 1.0.0 and `ds-identity-hub-rs` both do).
+- **What is left out**: a credential that fails a check and claims an optional
+  type and no required one, and, when optional types are asked, a presentation or
+  credential that isn't a JWT and a presentation of a data model this build
+  doesn't support (a hub sends one per data model or format, so asking for more
+  can bring one). Any other failure still refuses the caller.
+- **Bounded**, since a caller chooses what it sends and gives up after 10 s:
+  optional credentials are checked after the others, 10 at a time, with 3 s for
+  all and 50 at most.
+- **Only where it is used.** The catalog and contract request routes have a layer
+  of their own (`auth::authenticate_for_access`); the others, transfers included,
+  ask for the required scopes only.
+- **No rule in favour of lacking a credential.** A caller can always leave one
+  out, so `access.rs` refuses a permission on not having it and a prohibition on
+  having it.
+- **The setting** is kept by `contreforts-config`, as settings of the installation
+  (a connector has no companies): one entry per type, in a store of its own.
+  `vendor/contreforts-config` is a submodule, only compiled into this feature.
+- **EDC as a provider** refuses a caller lacking any type it asks for. Doing the
+  same there takes an extension.
 
 ## The consumer role
 

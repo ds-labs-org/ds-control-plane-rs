@@ -50,6 +50,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/transfers/{id}/{command}", transfer);
     #[cfg(feature = "catalog-access-policy")]
     let routes = routes.merge(access_policies::routes());
+    #[cfg(feature = "optional-credentials")]
+    let routes = routes.merge(optional_credentials::routes());
     Router::new()
         .nest(BASE_PATH, routes)
         .fallback(|| async { error(StatusCode::NOT_FOUND, "no such resource") })
@@ -405,6 +407,7 @@ mod access_policies {
     ) -> Reply {
         let policy = access::from_json(&id, raw).map_err(Refusal::Invalid)?;
         let view = access::to_json(&policy);
+        access::warn_of_unmet(std::slice::from_ref(&policy), &access::asked_types(&state));
         match state
             .with_graph(move |g| g.put_access_policy(&policy))
             .await
@@ -466,5 +469,60 @@ mod access_policies {
             true => Json(json!({})).into_response(),
             false => missing("dataset"),
         })
+    }
+}
+
+/// The credentials callers are asked for but may do without.
+#[cfg(feature = "optional-credentials")]
+mod optional_credentials {
+    use super::*;
+    use crate::access;
+    use crate::optional::SetError;
+
+    pub fn routes() -> Router<Arc<AppState>> {
+        Router::new().route("/optional-credentials", get(read).put(write))
+    }
+
+    #[derive(Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Setting {
+        credential_types: Vec<String>,
+    }
+
+    async fn read(State(state): State<Arc<AppState>>) -> Json<Setting> {
+        Json(Setting {
+            credential_types: state.optional.types().to_vec(),
+        })
+    }
+
+    async fn write(
+        State(state): State<Arc<AppState>>,
+        Json(setting): Json<Setting>,
+    ) -> Reply<Json<Setting>> {
+        let writer = state.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            let dcp = writer.dcp.as_ref();
+            let required = dcp.map_or(&[][..], |dcp| dcp.required_types());
+            writer.optional.set(setting.credential_types, required)
+        });
+        let types = match written.await {
+            Ok(Ok(types)) => types,
+            Ok(Err(SetError::Invalid(why))) => return Err(Refusal::Invalid(why)),
+            Ok(Err(e @ SetError::NoStore)) => return Err(Refusal::State(e.to_string())),
+            Ok(Err(SetError::Store(error))) => {
+                tracing::error!(%error, "configuration store error");
+                return Err(Refusal::Store);
+            }
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
+        };
+        tracing::info!(?types, "optional credentials changed");
+        let policies = state.with_graph(|g| g.access_policies()).await;
+        // Already changed: the policies are only read to warn about them.
+        if let Ok(policies) = policies {
+            access::warn_of_unmet(&policies, &access::asked_types(&state));
+        }
+        Ok(Json(Setting {
+            credential_types: types.to_vec(),
+        }))
     }
 }

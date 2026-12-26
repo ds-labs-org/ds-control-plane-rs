@@ -375,6 +375,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
+name = "contreforts-config"
+version = "0.1.0"
+dependencies = [
+ "contreforts-core",
+ "contreforts-declaration",
+ "dirs",
+ "oxigraph",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+ "urlencoding",
+]
+
+[[package]]
 name = "contreforts-core"
 version = "0.1.0"
 dependencies = [
@@ -436,7 +453,9 @@ dependencies = [
  "chrono",
  "ds-dcp-core-rs",
  "flate2",
+ "futures-util",
  "reqwest",
+ "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
@@ -467,7 +486,9 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "contreforts-config",
  "contreforts-core",
+ "contreforts-declaration",
  "control-plane-contreforts",
  "control-plane-core",
  "control-plane-dcp",

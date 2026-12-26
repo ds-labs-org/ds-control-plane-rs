@@ -42,6 +42,9 @@ pub struct AppState {
     /// participant's own tokens. `None`: DSP endpoints are
     /// unauthenticated.
     pub dcp: Option<Arc<Dcp>>,
+    /// The credentials callers are asked for but may do without.
+    #[cfg(feature = "optional-credentials")]
+    pub optional: crate::optional::OptionalCredentials,
 }
 
 impl AppState {
@@ -63,6 +66,16 @@ impl AppState {
             Some(dcp) => Some(Arc::new(Dcp::new(dcp.clone())?)),
             None => None,
         };
+        #[cfg(feature = "optional-credentials")]
+        let optional = crate::optional::OptionalCredentials::open(
+            config.config_store_path.as_deref(),
+            dcp.as_ref().map_or(&[], |dcp| dcp.required_types()),
+        )?;
+        #[cfg(not(feature = "optional-credentials"))]
+        anyhow::ensure!(
+            config.config_store_path.is_none(),
+            "CONFIG_STORE_PATH is set, but this build would ignore the optional credentials kept there: build with the feature optional-credentials"
+        );
         let graph = match &config.store_path {
             Some(path) => ControlPlaneGraph::open(path)?,
             None => ControlPlaneGraph::open_in_memory()?,
@@ -89,6 +102,8 @@ impl AppState {
             data_planes: DataPlanes::default(),
             addresses: Addresses::default(),
             dcp,
+            #[cfg(feature = "optional-credentials")]
+            optional,
         })
     }
 
