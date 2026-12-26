@@ -323,10 +323,11 @@ the Provider is, not its credentials. Only `did:web`. Only JWT VCs and VPs, no L
 trusted issuer is trusted for every credential type. A DID document's
 `id` is not compared with the DID (`dcp_core::DidDocument` does not read
 it), and VP/VC keys need only be in `verificationMethod`, not under
-`assertionMethod`. Nothing is cached: each DSP request resolves the
-Consumer's DID, queries its Credential Service, and resolves the DID and
-fetches the status list of each credential's issuer (so a revocation counts from
-the next request; EDC caches lists), and each message sent asks for a token. The
+`assertionMethod`. Nothing is kept between requests: each DSP request resolves
+the Consumer's DID, queries its Credential Service, and resolves the DID and
+fetches the status list of each credential's issuer, each once (so a revocation
+counts from the next request; EDC caches lists), and each message sent asks for
+a token. The
 jti cache is in memory and capped, so it forgets on restart.
 
 ## Who sees a dataset
@@ -354,8 +355,39 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   points at with `dscp:accessPolicy`. Pushing the dataset again keeps the link,
   removing it drops it. The Contreforts connector shows neither.
 - **Not covered**: whether the caller is a service or an agent, its persona or
-  its tool (no credential defines them yet), and credentials beyond the required
-  ones, which are never asked for.
+  its tool (no credential defines them yet).
+
+### Optional credentials
+
+**2026-12-26.** Feature `optional-credentials`, off by default; it brings
+`catalog-access-policy`. The verifier's part is in `control-plane-dcp`
+(`Dcp::authenticate_asking`), the setting's in
+`crates/control-plane-http/src/optional.rs`.
+
+- **One query.** The required and optional scopes go in the same
+  `PresentationQueryMessage`. A Credential Service answers with what the access
+  token grants and leaves the rest out, so asking for more refuses no one (EDC's
+  hub 1.0.0 and `ds-identity-hub-rs` both do).
+- **What is left out**: a credential that fails a check and claims an optional
+  type and no required one, and, when optional types are asked, a presentation or
+  credential that isn't a JWT and a presentation of a data model this build
+  doesn't support (a hub sends one per data model or format, so asking for more
+  can bring one). Any other failure still refuses the caller.
+- **Bounded**, since a caller chooses what it sends and gives up after 10 s:
+  optional credentials are checked after the others, 10 at a time, with 3 s for
+  all and 50 at most.
+- **Only where it is used.** The catalog and contract request routes have a layer
+  of their own (`auth::authenticate_for_access`), as has the transfer request,
+  where the conditions of the agreement are judged; the others ask for the
+  required scopes only.
+- **No rule in favour of lacking a credential.** A caller can always leave one
+  out, so `conditions.rs` refuses, in policies and offers, a permission on not having it and a prohibition on
+  having it.
+- **The setting** is kept by `contreforts-config`, as settings of the installation
+  (a connector has no companies): one entry per type, in a store of its own.
+  `vendor/contreforts-config` is a submodule, only compiled into this feature.
+- **EDC as a provider** refuses a caller lacking any type it asks for. Doing the
+  same there takes an extension.
 
 ## Which offers the Provider agrees to
 
@@ -386,7 +418,8 @@ optional).
 
 Known gaps: a transfer that is resumed is not judged again; negotiations that
 were already open when this version is first started are agreed to as before;
-only the credentials that `DCP_REQUIRED_SCOPES` asks for are known.
+an offer that tests a credential type no caller is asked for is not noticed at
+the start, as an access policy is.
 
 ## The consumer role
 
@@ -563,7 +596,7 @@ are already gone and fail with `GraphError::Missing`. Reads run alongside
 each other but wait for an in-flight write. Since every graph call
 blocks, HTTP handlers make them through `AppState::with_graph`, which runs
 them on Tokio's blocking pool: a handler waiting on the lock or on a
-RocksDB commit never parks a worker thread, so requests that don't touch
+commit to disk never parks a worker thread, so requests that don't touch
 the store are still served while it is busy.
 Datasets, data services and the settings node share the settings graph, so
 `put_dataset` and `put_settings` first check that no IRI they are about to
@@ -579,14 +612,22 @@ distribution in the same push is a `GraphError::Conflict` too. A dataset
 and its new data services are written in one transaction.
 
 **Persistence:** set `GRAPH_STORE_PATH` (the variable Contreforts' own
-`GraphConfig` reads) to a directory and the store is RocksDB-backed:
+`GraphConfig` reads) to a directory and the store is on disk:
 the catalog, negotiations and transfer processes survive a restart
 (`crates/control-plane-http/tests/persistence.rs` drives the real router,
 restarts on the same directory and reads everything back, including
 negotiations a restart caught in flight, which are resumed). Unset, the
-store is in memory as before. RocksDB is oxigraph's `rocksdb` feature,
-a from-source C++ build, on by default through `control-plane-graph`'s
-own `rocksdb` feature. Only one process can hold a store directory open:
+store is in memory as before. An acknowledged change survives the process
+being killed, but not every write is fsynced (nor was it with RocksDB): a
+power loss or OS crash can lose the last ones, and the store then opens on
+an earlier, whole state. The storage is
+[oxnative](https://github.com/ds-labs-org/oxnative), in pure Rust, on by
+default through `control-plane-graph`'s own `oxnative` feature. Only the
+contreforts-ai fork of Oxigraph has it: the workspace's `[patch.crates-io]`
+puts that fork in place of the released crates. Cargo applies that section
+only from the root workspace, so a project depending on
+`control-plane-graph` with its default features must copy the four patch
+lines of this repository's `Cargo.toml`. Only one process can hold a store directory open:
 while the server runs, a separate process cannot open `GRAPH_STORE_PATH`
 (and an in-memory store cannot be shared at all). Connector writes to a
 running server therefore go through the server's own handle, `App::graph`
@@ -628,7 +669,7 @@ here has been run against a real Contreforts deployment
 (`contreforts-product` is private).
 
 **Bounded runtime graph:** anyone who can reach `negotiations/request` or
-`transfers/request` adds a record, and with RocksDB it stays on disk, so
+`transfers/request` adds a record, and with an on-disk store it stays there, so
 the runtime graph is capped the way `ds-identity-hub-rs` caps its
 equivalent structures: `put_negotiation`/`put_transfer` keep at most
 `MAX_NEGOTIATIONS`/`MAX_TRANSFERS` (2048 each) and, inside the same write
@@ -644,6 +685,26 @@ of body (`crates/control-plane-http/tests/request_limits.rs`). A transfer's
 depend on, so eviction removes every other negotiation first; the record
 being written is never a candidate, so once every other negotiation is
 finalized a new one evicts the oldest finalized one rather than itself.
+
+### Moving a RocksDB store
+
+A release before oxnative wrote `GRAPH_STORE_PATH` with RocksDB. This one
+refuses that directory and leaves it as it is. To keep its content, stop the
+server, then copy it to a new directory and point `GRAPH_STORE_PATH` there:
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" ghcr.io/oxigraph/oxigraph:0.5.8 \
+  dump --location /w/old-store --file /w/store.nq
+
+cargo install --git https://github.com/contreforts-ai/oxigraph \
+  --rev 232087d6713dbdeec27c70464b871d38fc05f155 oxigraph-cli \
+  --features oxigraph/oxnative --root oxnative-cli
+oxnative-cli/bin/oxigraph load --location new-store --file store.nq
+```
+
+The first tool reads RocksDB, the second writes oxnative. That
+`cargo install` also compiles RocksDB, so it needs a C++ toolchain and
+libclang; the server itself does not.
 
 ## TCK conformance snapshot
 

@@ -340,7 +340,7 @@ pub async fn get_negotiation(
 /// ([`offers`]): one the dataset publishes, whose conditions the caller meets.
 /// Also refused if it has no permission or prohibition, is past the size limits
 /// above, or carries terms the model cannot hold
-/// ([`unrepresentable`]), or its `callbackAddress` cannot carry the DSP
+/// (`unrepresentable`), or its `callbackAddress` cannot carry the DSP
 /// callback paths ([`crate::callback::check`]), or the caller doesn't see
 /// the dataset ([`access`]). With a `callbackAddress`, the
 /// Provider then agrees on its own ([`agree`]).

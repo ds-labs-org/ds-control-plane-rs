@@ -18,7 +18,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # vendor/contreforts-core is a workspace member (git submodule).
+          # vendor/ holds workspace members (git submodules).
           submodules: true
 
       - name: Install Rust toolchain
@@ -54,6 +54,19 @@ jobs:
       - name: Run tests (with access policies on the catalog)
         run: cargo test -p control-plane-http --features catalog-access-policy
 
+      # Off by default; brings the access policies.
+      - name: Run clippy (with optional credentials)
+        run: cargo clippy -p control-plane-dcp -p control-plane-http --all-targets --features control-plane-http/optional-credentials -- -D warnings
+
+      - name: Run tests (with optional credentials)
+        run: cargo test -p control-plane-dcp -p control-plane-http --features control-plane-http/optional-credentials
+
+      - name: Run clippy (optional credentials without VC 1.1)
+        run: cargo clippy -p control-plane-dcp -p control-plane-http --all-targets --no-default-features --features control-plane-http/optional-credentials -- -D warnings
+
+      - name: Run tests (optional credentials without VC 1.1)
+        run: cargo test -p control-plane-dcp -p control-plane-http --no-default-features --features control-plane-http/optional-credentials
+
   dsp-tck:
     name: Dataspace Protocol TCK (documented scope)
     runs-on: ubuntu-latest
@@ -62,7 +75,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # vendor/contreforts-core is a workspace member (git submodule).
+          # vendor/ holds workspace members (git submodules).
           submodules: true
 
       - name: Install Rust toolchain
@@ -94,7 +107,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # vendor/contreforts-core is a workspace member (git submodule).
+          # vendor/ holds workspace members (git submodules).
           submodules: true
 
       - name: Install Rust toolchain

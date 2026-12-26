@@ -19,6 +19,8 @@ pub mod management;
 pub mod metadata;
 pub mod negotiation;
 pub mod offers;
+#[cfg(feature = "optional-credentials")]
+pub mod optional;
 pub mod signaling;
 pub mod state;
 pub mod transfer;
@@ -50,7 +52,7 @@ pub struct App {
     pub signaling: Option<(tokio::net::TcpListener, Router)>,
     /// The management API and its own listener, when it is on.
     pub management: Option<(tokio::net::TcpListener, Router)>,
-    /// The store the router serves. A persistent store holds RocksDB's
+    /// The store the router serves. A persistent store holds an
     /// exclusive lock, so no other process can open it while the server
     /// runs: in-process code (a Contreforts `ControlPlaneConnector` in
     /// particular) shares this handle instead, and its writes are served
@@ -77,7 +79,7 @@ pub async fn build_with_listener(
 ) -> anyhow::Result<App> {
     let dsp = &config.dsp_path;
     let state = Arc::new(AppState::open(config.clone())?);
-    access::check_store(&state.graph, state.dcp.is_some())?;
+    access::check_store(&state)?;
     // Counts by type only: decoding every record here would make startup
     // O(all records) and let one damaged record stop the server. Only
     // negotiations are read, by `resume` below, which skips damaged ones.
@@ -120,7 +122,9 @@ pub async fn build_with_listener(
     };
 
     let graph = state.graph.clone();
-    let dsp_routes = Router::new()
+    // Where a dataset's access policy decides, or the conditions of an offer or
+    // agreement.
+    let access_routes = Router::new()
         .route(
             &format!("{dsp}/catalog/request"),
             post(catalog::catalog_request),
@@ -130,16 +134,25 @@ pub async fn build_with_listener(
             get(catalog::dataset_request),
         )
         .route(
-            &format!("{dsp}/negotiations/{{provider_pid}}"),
-            get(negotiation::get_negotiation),
-        )
-        .route(
             &format!("{dsp}/negotiations/request"),
             post(negotiation::initiate_negotiation),
         )
         .route(
             &format!("{dsp}/negotiations/{{provider_pid}}/request"),
             post(negotiation::continue_negotiation),
+        )
+        .route(
+            &format!("{dsp}/transfers/request"),
+            post(transfer::initiate_transfer),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::authenticate_for_access,
+        ));
+    let dsp_routes = Router::new()
+        .route(
+            &format!("{dsp}/negotiations/{{provider_pid}}"),
+            get(negotiation::get_negotiation),
         )
         .route(
             &format!("{dsp}/negotiations/{{provider_pid}}/events"),
@@ -156,10 +169,6 @@ pub async fn build_with_listener(
         .route(
             &format!("{dsp}/transfers/{{provider_pid}}"),
             get(transfer::get_transfer),
-        )
-        .route(
-            &format!("{dsp}/transfers/request"),
-            post(transfer::initiate_transfer),
         )
         .route(
             &format!("{dsp}/transfers/{{provider_pid}}/start"),
@@ -230,6 +239,7 @@ pub async fn build_with_listener(
         ),
     }
     let router = public_routes
+        .merge(access_routes)
         .merge(dsp_routes)
         .merge(callback_routes)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

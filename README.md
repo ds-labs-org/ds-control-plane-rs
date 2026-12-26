@@ -84,7 +84,7 @@ crates/
   control-plane-graph/  Oxigraph RDF store: the settings graph (connector
                         identity, catalog datasets and ODRL offers) and the
                         runtime graph (negotiations, transfer processes),
-                        in memory or persisted with RocksDB.
+                        in memory or on disk.
   control-plane-dcp/    DCP verifier: Self-Issued ID Token checks, the
                         presentation query to the counterparty's
                         Credential Service, the VP/VC and revocation checks, the
@@ -101,14 +101,14 @@ crates/
                         in-process instance of this server.
 vendor/
   contreforts-core/     Git submodule (pinned), as in ds-identity-hub-rs.
+  contreforts-config/   Git submodule (pinned), for `optional-credentials`.
 ```
 
 ## Building and testing
 
-`vendor/contreforts-core` is a git submodule: clone with
-`--recurse-submodules`, or run `git submodule update --init` first. The
-default build compiles RocksDB from source (needs a C++ toolchain and
-`clang`).
+`vendor/contreforts-core` and `vendor/contreforts-config` are git submodules: clone with
+`--recurse-submodules`, or run `git submodule update --init` first. It
+needs Rust 1.90.
 
 ```bash
 cargo build --workspace
@@ -127,7 +127,13 @@ Configuration is via environment variables (`crates/control-plane-http/src/confi
 `PORT` (default `8080`), `AGENT_ID`, `BASE_URL`, `DSP_PATH` (default
 `/dsp/2025-1`), and `GRAPH_STORE_PATH`: a directory for the on-disk RDF
 store, so the catalog and every negotiation and transfer process survive a
-restart. Unset, everything is kept in memory.
+restart. Unset, everything is kept in memory. The directory must be
+missing, empty, or already this store; any other is refused, so with a
+volume mounted there (ext4 has a `lost+found`), use a subdirectory of it.
+
+Releases before the move to [oxnative](https://github.com/ds-labs-org/oxnative)
+wrote that directory with RocksDB. Such a directory is refused, and left as it
+is: see ["Moving a RocksDB store"](ARCHITECTURE.md#moving-a-rocksdb-store).
 
 DCP authentication is configured with:
 
@@ -235,7 +241,13 @@ here. The operands are:
 
 Anything else in a policy is refused with a 400, so that none is weaker than it
 reads. The only credentials known are those of `DCP_REQUIRED_SCOPES`, which every
-caller must have. Don't prohibit a credential type: its holder may not show it.
+caller must have, and the optional ones below. A policy that tests another type
+is accepted, with a warning in the log.
+
+A caller chooses which credentials it shows, so no rule may favour whoever lacks
+one. On the three credential operands, a permission takes `eq`, `isAnyOf` and
+`isAllOf` only, and a prohibition `neq` and `isNoneOf` only ("prohibited unless
+it has..."). Others are refused, and one already stored hides its datasets.
 
 A build without the feature refuses to start on a store that holds access
 policies.
@@ -254,8 +266,10 @@ There are no counter-offers. The conditions of an agreement are checked again
 when a transfer is requested (403 if they are no longer met).
 
 The conditions that can be checked are on `participant`, `credential`,
-`credentialType`, `credentialIssuer` and `dateTime`, with the operators in the
-table above, with or without the `odrl:` prefix. The first four need DCP.
+`credentialType`, `credentialIssuer` and `dateTime`, with or without the `odrl:`
+prefix, and with the operators an access policy may use (see above: no rule may
+favour who lacks a credential). The first four need DCP. A credential type that
+callers aren't asked for is never met.
 
 **An offer with any other condition, or with an obligation, is refused**, until
 you name the term in `OFFER_TERMS_CHECKED_LATER`, a list separated by commas:
@@ -267,6 +281,43 @@ OFFER_TERMS_CHECKED_LATER=purpose,delete
 The offer is then accepted and the agreement keeps the condition. This control
 plane never checks it: name only what your data planes, or you, do check. The
 terms are constraints' `leftOperand`s and obligations' `action`s.
+
+### Credentials a caller may do without
+
+```sh
+cargo build --release -p control-plane-http --features optional-credentials
+```
+
+This includes `catalog-access-policy`. Callers are then asked for more
+credentials than the required ones, for access policies and offers to test. Whoever doesn't
+show one is not turned away: they only don't see the datasets that need it.
+
+Set `CONFIG_STORE_PATH` to a directory of its own, where
+[`contreforts-config`](https://github.com/contreforts-ai/contreforts-config)
+keeps the list, and write it through the management API. It applies from the next
+request on:
+
+```sh
+curl -X PUT $api/optional-credentials -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' -d '{"credentialTypes": ["AuditorCredential"]}'
+```
+
+- They are asked only where an access policy or an offer applies: the catalog, a
+  dataset by id, a contract request and a transfer request. The required ones are asked everywhere.
+- One that is revoked, expired, from an issuer that isn't trusted, not a JWT, or
+  whose status can't be read counts as missing, with a line in the log. A
+  required one is still refused.
+- They have 3 s in all to be checked, and 50 per request at most are: the rest
+  count as missing.
+- `DCP_TRUSTED_ISSUERS` is one list: an issuer added for an optional type is
+  trusted for the required types too. So a policy should name the issuer too
+  (the `credential` operand, `Type@issuer`), not the type alone.
+- **The caller must let this connector read it.** Its access token names the
+  types it grants: `DCP_PRESENTED_SCOPES` for this control plane as a caller, the
+  default scopes for EDC. One that isn't granted looks like one it doesn't have.
+- A type can't be both required and optional. The list has 50 types at most,
+  since EDC's hub refuses a query of more than 100 scopes by default.
+
+A build without the feature refuses to start with `CONFIG_STORE_PATH` set.
 
 ### Exchanges with EDC 1.0.0
 

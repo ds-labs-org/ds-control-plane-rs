@@ -89,10 +89,22 @@ fn utc(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// `c` for the engine, or why it can't be judged as written.
-pub fn constraint(c: &Constraint) -> Result<odrl_engine::Constraint, String> {
+/// `c` for the engine, in a permission if it `permits`, else in a prohibition;
+/// or why it can't be judged as written.
+pub fn constraint(c: &Constraint, permits: bool) -> Result<odrl_engine::Constraint, String> {
     let (operand, right) = (term(&c.left_operand), &c.right_operand);
     let refuse = |why: &str| Err(format!("{operand} {} {right}: {why}", c.operator));
+    // A caller chooses which credentials it shows, so lacking one proves
+    // nothing: no rule may be to the advantage of who lacks it.
+    let on_credentials = [CREDENTIAL, CREDENTIAL_TYPE, CREDENTIAL_ISSUER].contains(&operand);
+    let negative = ["neq", "isNoneOf"].contains(&term(&c.operator));
+    if on_credentials && negative == permits {
+        return refuse(if permits {
+            "a caller may leave a credential out, so a permission can't ask that it has none (neq, isNoneOf)"
+        } else {
+            "a caller may leave a credential out, so a prohibition can only be on not having it (neq, isNoneOf)"
+        });
+    }
     let (operator, right) = match operand {
         DATE_TIME => {
             let operator = match term(&c.operator) {

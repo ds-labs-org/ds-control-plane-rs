@@ -359,7 +359,19 @@ fn transfers_past_the_cap_evict_the_least_recently_modified() {
     );
 }
 
-#[cfg(feature = "rocksdb")]
+/// A release before oxnative left it there: started as if it were new, the
+/// connector would look as if it had lost its catalog and agreements.
+#[cfg(feature = "oxnative")]
+#[test]
+fn a_rocksdb_store_is_refused_and_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("CURRENT"), "MANIFEST-000004\n").unwrap();
+    let error = ControlPlaneGraph::open(dir.path()).err().unwrap();
+    assert!(error.to_string().contains("RocksDB"), "{error}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(feature = "oxnative")]
 #[test]
 fn everything_survives_reopening_an_on_disk_store() {
     let dir = tempfile::tempdir().unwrap();

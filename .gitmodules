@@ -1,3 +1,6 @@
 [submodule "vendor/contreforts-core"]
 	path = vendor/contreforts-core
 	url = https://github.com/contreforts-ai/contreforts-core.git
+[submodule "vendor/contreforts-config"]
+	path = vendor/contreforts-config
+	url = https://github.com/contreforts-ai/contreforts-config.git

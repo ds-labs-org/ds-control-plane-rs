@@ -2,7 +2,7 @@
 //! publishes, with the same terms, whose conditions the caller meets.
 //!
 //! A condition is judged by `ds-odrl-engine-rs`, on the operands of
-//! [`crate::conditions`]. One that can't be judged is refused, unless the
+//! `conditions.rs`. One that can't be judged is refused, unless the
 //! operator has named it among the terms that are checked later, by a data
 //! plane: the agreement then keeps it, and so says it to that data plane.
 //!
@@ -116,13 +116,13 @@ fn met(
         // What is checked later is taken as met here.
         permissions: permissions
             .iter()
-            .map(|p| rule(p, caller, later).map(|(rule, _)| rule))
+            .map(|p| rule(p, true, caller, later).map(|(rule, _)| rule))
             .collect::<Result<_, _>>()?,
         // A prohibition that also depends on it is wholly checked later: it
         // can't be said to apply now.
         prohibitions: prohibitions
             .iter()
-            .map(|p| rule(p, caller, later))
+            .map(|p| rule(p, false, caller, later))
             .filter_map(|p| match p {
                 Ok((_, true)) => None,
                 Ok((rule, false)) => Some(Ok(rule)),
@@ -180,10 +180,11 @@ fn declared(action: &str) -> WireActionDecl {
     }
 }
 
-/// `rule` for the engine, without the constraints that are checked later, and
-/// whether it had any.
+/// `rule`, a permission if it `permits`, for the engine: without the constraints
+/// that are checked later, and whether it had any.
 fn rule(
     rule: &Rule,
+    permits: bool,
     caller: &Caller,
     later: &CheckedLater,
 ) -> Result<(odrl_engine::Rule, bool), Refusal> {
@@ -198,7 +199,7 @@ fn rule(
                 let why = format!("'{}' without DCP: no caller is known", c.left_operand);
                 return Err(Refusal::Unsupported(why));
             }
-            constraint(c).map_err(Refusal::Unsupported)
+            constraint(c, permits).map_err(Refusal::Unsupported)
         })
         .collect::<Result<_, _>>()?;
     let rule = odrl_engine::Rule::new(term(&rule.action), constraints);
@@ -374,6 +375,20 @@ mod tests {
             let terms = json!({"permission": [{"action": "use"}], "prohibition": [may("use", json!([wrong]))]});
             assert!(unsupported(judged(terms.clone(), &member(), "")), "{terms}");
         }
+    }
+
+    /// A caller can always leave a credential out.
+    #[test]
+    fn no_rule_favours_who_lacks_a_credential() {
+        let on = |operator| when("odrl:credentialType", operator, json!("Banned"));
+        let permission = json!({"permission": [may("use", json!([on("neq")]))]});
+        assert!(unsupported(judged(permission, &member(), "")));
+        let unless = |operator| json!({"permission": [{"action": "use"}], "prohibition": [may("use", json!([on(operator)]))]});
+        assert!(unsupported(judged(unless("eq"), &member(), "")));
+        assert_eq!(
+            judged(unless("odrl:neq"), &member(), ""),
+            Err(Refusal::NotMet)
+        );
     }
 
     /// Without DCP, "not this participant" would be true of everyone.

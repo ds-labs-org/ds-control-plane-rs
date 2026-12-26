@@ -1,7 +1,7 @@
 //! The Contreforts connector reaches the running server's own store: a
 //! dataset pushed through a `ControlPlaneConnector` built over
 //! `App::graph` is served by the catalog at once, with no restart and no
-//! second process opening the (RocksDB-locked) store directory.
+//! second process opening the (locked) store directory.
 
 // Asks a provider without DCP, which with the feature shows nothing.
 #![cfg(not(feature = "catalog-access-policy"))]

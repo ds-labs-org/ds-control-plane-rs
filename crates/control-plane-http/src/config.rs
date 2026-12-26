@@ -34,6 +34,11 @@ pub struct Config {
     /// everything in memory, lost on exit. Read from `GRAPH_STORE_PATH`,
     /// the same variable Contreforts' own `GraphConfig` uses.
     pub store_path: Option<PathBuf>,
+    /// Directory of the settings changed while the connector runs, kept with
+    /// `contreforts-config`: the optional credentials. Read from
+    /// `CONFIG_STORE_PATH`. A build without the feature
+    /// `optional-credentials` refuses to start with it.
+    pub config_store_path: Option<PathBuf>,
     /// DCP authentication of the counterparty (`control-plane-dcp`).
     /// `None` leaves every DSP endpoint unauthenticated, as before DCP:
     /// the `Authorization` header is ignored and nothing is bound to a
@@ -102,6 +107,7 @@ impl Default for Config {
             base_url: "http://localhost:8080".to_string(),
             dsp_path: "/dsp/2025-1".to_string(),
             store_path: None,
+            config_store_path: None,
             dcp: None,
             signaling: None,
             management: None,
@@ -113,10 +119,11 @@ impl Default for Config {
 impl Config {
     /// Reads `PORT`, `AGENT_ID`, `BASE_URL`, `DSP_PATH`, `GRAPH_STORE_PATH`,
     /// `OFFER_TERMS_CHECKED_LATER` ([`CheckedLater::parse`]),
+    /// `CONFIG_STORE_PATH`,
     /// the `DCP_*` variables ([`dcp_from_lookup`]), the `SIGNALING_*` ones
     /// ([`signaling_from_lookup`]) and the `MANAGEMENT_*` ones
     /// ([`management_from_lookup`]) from the environment, falling back to [`Config::default`] for anything unset
-    /// (an empty `GRAPH_STORE_PATH` counts as unset). An unusable `DCP_*`
+    /// (an empty path counts as unset). An unusable `DCP_*`
     /// value is an error, never a silent fallback to no authentication.
     pub fn from_env() -> anyhow::Result<Self> {
         let default = Self::default();
@@ -128,9 +135,8 @@ impl Config {
             agent_id: std::env::var("AGENT_ID").unwrap_or(default.agent_id),
             base_url: std::env::var("BASE_URL").unwrap_or(default.base_url),
             dsp_path: std::env::var("DSP_PATH").unwrap_or(default.dsp_path),
-            store_path: std::env::var_os("GRAPH_STORE_PATH")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
+            store_path: path_from_env("GRAPH_STORE_PATH"),
+            config_store_path: path_from_env("CONFIG_STORE_PATH"),
             dcp: dcp_from_lookup(|name| std::env::var(name).ok())?,
             signaling: signaling_from_lookup(|name| std::env::var(name).ok())?,
             management: management_from_lookup(|name| std::env::var(name).ok())?,
@@ -147,6 +153,12 @@ impl Config {
     pub fn dsp_base_url(&self) -> String {
         format!("{}{}", self.base_url, self.dsp_path)
     }
+}
+
+fn path_from_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The DCP configuration from `DCP_*` variables, read through `get`:

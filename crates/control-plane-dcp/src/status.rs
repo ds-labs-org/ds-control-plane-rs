@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value;
 
-use crate::verify::read_limited;
+use crate::verify::{Fetched, once, read_limited};
 use crate::{Dcp, DcpError};
 
 /// The shortest list Bitstring Status List allows, in bits: a shorter one
@@ -105,7 +105,12 @@ fn decode_list(encoded: &str) -> Result<Vec<u8>, String> {
 impl Dcp {
     /// Fails if a status of the credential `vc` is set (revoked, suspended...)
     /// or can't be determined.
-    pub(crate) async fn check_status(&self, vc: &Value, now: u64) -> Result<(), DcpError> {
+    pub(crate) async fn check_status(
+        &self,
+        vc: &Value,
+        now: u64,
+        fetched: &Fetched,
+    ) -> Result<(), DcpError> {
         let entries = match vc.get("credentialStatus") {
             None => return Ok(()),
             Some(Value::Array(entries)) => entries.as_slice(),
@@ -113,7 +118,8 @@ impl Dcp {
         };
         for entry in entries {
             let entry = StatusEntry::read(entry).map_err(DcpError::CredentialStatus)?;
-            let list = self.status_list(entry.list_url, now).await;
+            let fetch = self.status_list(entry.list_url, now, fetched);
+            let list = once(&fetched.lists, entry.list_url, fetch).await;
             let list = list.map_err(|e| format!("{}: {e}", entry.list_url));
             let is_set = list.and_then(|list| entry.is_set(&list));
             if is_set.map_err(DcpError::CredentialStatus)? {
@@ -125,7 +131,7 @@ impl Dcp {
 
     /// The status list credential at `url`, checked as any credential: signed
     /// by a trusted issuer, and valid now.
-    async fn status_list(&self, url: &str, now: u64) -> Result<Value, String> {
+    async fn status_list(&self, url: &str, now: u64, fetched: &Fetched) -> Result<Value, String> {
         if !self.config.insecure_http && !url.starts_with("https://") {
             return Err("not https".to_string());
         }
@@ -138,7 +144,7 @@ impl Dcp {
         let body = read_limited(response, MAX_LIST_JWT_BYTES).await?;
         let jws = String::from_utf8(body).map_err(|e| e.to_string())?;
         let (credential, _) = self
-            .verify_issued(jws.trim(), now)
+            .verify_issued(jws.trim(), now, fetched)
             .await
             .map_err(|e| e.to_string())?;
         Ok(credential.vc().clone())

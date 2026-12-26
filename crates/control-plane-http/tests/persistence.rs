@@ -213,7 +213,7 @@ async fn without_a_store_path_nothing_is_kept() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// Deletes every `predicate` triple of `subject` straight in the RocksDB
+/// Deletes every `predicate` triple of `subject` straight in the on-disk
 /// store, below the graph crate's write checks.
 fn corrupt(store: &std::path::Path, subject: &str, predicate: &str) {
     use oxigraph::model::NamedNode;
@@ -483,4 +483,18 @@ async fn a_store_with_access_policies_needs_the_feature_that_applies_them() {
     let started = control_plane_http::build(config(dir.path(), "http://cp.example")).await;
     let error = started.err().expect("it starts").to_string();
     assert!(error.contains("catalog-access-policy"), "{error}");
+}
+
+/// A setting this build would ignore must not look as if it applied.
+#[cfg(not(feature = "optional-credentials"))]
+#[tokio::test]
+async fn a_build_without_optional_credentials_refuses_their_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path(), "http://before.example");
+    config.config_store_path = Some(dir.path().join("config"));
+    let error = match control_plane_http::build(config).await {
+        Ok(_) => panic!("started"),
+        Err(e) => e.to_string(),
+    };
+    assert!(error.contains("optional-credentials"), "{error}");
 }
