@@ -372,6 +372,66 @@ fn a_rocksdb_store_is_refused_and_left_as_it_is() {
 }
 
 #[cfg(feature = "oxnative")]
+/// Every write must be synced before it returns: the other participant is told
+/// at once, and a power loss must not leave it alone with an agreement.
+#[cfg(feature = "oxnative")]
+#[test]
+fn every_write_is_on_disk_when_it_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = ControlPlaneGraph::open(dir.path()).unwrap();
+    let s = settings();
+    let data = dataset("urn:uuid:dataset-a", &s);
+    let transfer = TransferProcess::new("urn:uuid:t1", "c1", "a1", "HttpData-PULL");
+    let mine = ConsumerTransfer::new(
+        "urn:uuid:ct1",
+        "did:web:p",
+        "http://p",
+        "a1",
+        "HttpData-PULL",
+    );
+    type Write<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let writes: Vec<Write> = vec![
+        ("settings", Box::new(|| graph.put_settings(&s).unwrap())),
+        ("dataset", Box::new(|| graph.put_dataset(&data).unwrap())),
+        (
+            "access policy",
+            Box::new(|| graph.put_access_policy(&wanted()).unwrap()),
+        ),
+        (
+            "negotiation",
+            Box::new(|| graph.put_negotiation(&negotiation()).unwrap()),
+        ),
+        (
+            "negotiation update",
+            Box::new(|| {
+                let changed = graph.update_negotiation("urn:uuid:n1", |n| {
+                    n.state = NegotiationState::Finalized;
+                    Ok::<_, ()>(())
+                });
+                assert!(changed.unwrap().is_some());
+            }),
+        ),
+        (
+            "transfer",
+            Box::new(|| graph.put_transfer(&transfer).unwrap()),
+        ),
+        (
+            "own transfer",
+            Box::new(|| graph.put_consumer_transfer(&mine).unwrap()),
+        ),
+        (
+            "removal",
+            Box::new(|| assert!(graph.remove_dataset("urn:uuid:dataset-a").unwrap())),
+        ),
+    ];
+    let flushes = || graph.flushes.load(std::sync::atomic::Ordering::Relaxed);
+    for (what, write) in writes {
+        let before = flushes();
+        write();
+        assert_eq!(flushes(), before + 1, "{what}");
+    }
+}
+
 #[test]
 fn everything_survives_reopening_an_on_disk_store() {
     let dir = tempfile::tempdir().unwrap();

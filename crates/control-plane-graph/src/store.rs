@@ -62,6 +62,9 @@ pub struct ControlPlaneGraph {
     /// store. Oxigraph takes a fresh snapshot per `quads_for_pattern`, and
     /// a record is read with many of them.
     lock: RwLock<()>,
+    /// How many times [`Self::flush`] ran.
+    #[cfg(test)]
+    pub(crate) flushes: std::sync::atomic::AtomicUsize,
 }
 
 impl ControlPlaneGraph {
@@ -72,6 +75,8 @@ impl ControlPlaneGraph {
         Ok(Self {
             store: Store::new()?,
             lock: RwLock::new(()),
+            #[cfg(test)]
+            flushes: Default::default(),
         })
     }
 
@@ -84,12 +89,17 @@ impl ControlPlaneGraph {
         Ok(Self {
             store: Store::open(path)?,
             lock: RwLock::new(()),
+            #[cfg(test)]
+            flushes: Default::default(),
         })
     }
 
     /// Flushes buffered writes to disk (a no-op for an in-memory store).
     #[cfg(feature = "oxnative")]
     pub fn flush(&self) -> Result<(), GraphError> {
+        #[cfg(test)]
+        self.flushes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self.store.flush()?)
     }
 
