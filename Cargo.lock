@@ -382,6 +382,7 @@ dependencies = [
  "contreforts-declaration",
  "dirs",
  "oxigraph",
+ "parking_lot",
  "serde",
  "serde_json",
  "tempfile",
