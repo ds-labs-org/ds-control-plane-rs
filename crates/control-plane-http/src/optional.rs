@@ -68,6 +68,12 @@ impl OptionalCredentials {
             );
         }
         tracing::info!(?types, "optional credentials");
+        if types.len() > MAX_TYPES {
+            tracing::warn!(
+                "{} optional credential types are kept, more than {MAX_TYPES}: callers' hubs may refuse to be asked for that many",
+                types.len()
+            );
+        }
         Ok(Self {
             store: Some(Mutex::new(store)),
             types: RwLock::new(types.into()),
@@ -152,15 +158,20 @@ enum Step<'a> {
     Remove(&'a str),
 }
 
-/// The writes that make `old` into `new`. Adds before it removes: cut short,
-/// it leaves more asked, not less.
+/// The writes that make `old` into `new`. Adds before it removes, so that cut
+/// short it leaves more asked, not less, unless that would keep more than
+/// [`MAX_TYPES`] on the way.
 fn steps<'a>(old: &'a [String], new: &'a [String]) -> Vec<Step<'a>> {
     let added = new.iter().filter(|ty| !old.contains(ty));
     let removed = old.iter().filter(|ty| !new.contains(ty));
+    let mut added: Vec<Step> = added.map(|ty| Step::Add(ty)).collect();
+    let mut removed: Vec<Step> = removed.map(|ty| Step::Remove(ty)).collect();
+    if old.len() + added.len() > MAX_TYPES {
+        removed.append(&mut added);
+        return removed;
+    }
+    added.append(&mut removed);
     added
-        .map(|ty| Step::Add(ty))
-        .chain(removed.map(|ty| Step::Remove(ty)))
-        .collect()
 }
 
 fn replace(graph: &ConfigGraph, types: &[String]) -> Result<(), String> {

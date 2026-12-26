@@ -1,13 +1,17 @@
 //! Checking a counterparty: its Self-Issued ID Token, then the presentation
 //! its Credential Service returns and the credentials in it.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use dcp_core::{
-    DidDocument, PresentationResponseMessage, decode_jws_unverified, find_verifying_key, now_secs,
-    resolve_did, service_endpoint_url, verify_jws_signature,
+    DidDocument, decode_jws_unverified, find_verifying_key, now_secs, resolve_did,
+    service_endpoint_url, verify_jws_signature,
 };
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 
 use crate::{Access, Dcp, DcpError};
 
@@ -21,6 +25,44 @@ const MAX_PRESENTATION_RESPONSE_BYTES: usize = 1024 * 1024;
 const DCP_CONTEXT: &str = "https://w3id.org/dspace-dcp/v1.0/dcp.jsonld";
 
 const VC_TYPE_SCOPE_PREFIX: &str = "org.eclipse.dspace.dcp.vc.type:";
+
+/// The most optional credentials checked in one response, how many at once, and
+/// how long for all of them: a caller gives up after 10 s.
+const MAX_OPTIONAL_CHECKS: usize = 50;
+const OPTIONAL_CHECKS_AT_ONCE: usize = 10;
+const OPTIONAL_DEADLINE: Duration = Duration::from_secs(3);
+
+/// A `PresentationResponseMessage`. A presentation that isn't a JWT is a JSON
+/// object.
+#[derive(serde::Deserialize)]
+struct PresentationResponse {
+    presentation: Vec<Value>,
+}
+
+/// What was fetched for one request, each only once, failures included.
+#[derive(Default)]
+pub(crate) struct Fetched {
+    documents: Once<Arc<DidDocument>>,
+    pub(crate) lists: Once<Value>,
+}
+
+type Cell<T> = Arc<OnceCell<Result<T, String>>>;
+pub(crate) type Once<T> = Mutex<HashMap<String, Cell<T>>>;
+
+/// What `fetch` gave the first time `key` was asked for.
+pub(crate) async fn once<T: Clone>(
+    all: &Once<T>,
+    key: &str,
+    fetch: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let cell = all
+        .lock()
+        .expect("fetch cache lock poisoned")
+        .entry(key.to_string())
+        .or_default()
+        .clone();
+    cell.get_or_init(|| fetch).await.clone()
+}
 
 /// A Self-Issued ID Token that passed every check.
 #[derive(Debug, Clone)]
@@ -394,7 +436,8 @@ impl Dcp {
     /// [`Self::verify_credentials`], asking for the `optional` types too (none
     /// without the feature `optional-credentials`). One of those that is
     /// missing or fails a check is left out: only what was asked beyond the
-    /// required scopes, never a credential that claims a required type.
+    /// required scopes, never a credential that claims a required type. So is
+    /// anything that isn't a JWT, when there are optional types.
     pub(crate) async fn query_credentials(
         &self,
         verified: &VerifiedToken,
@@ -460,9 +503,14 @@ impl Dcp {
         let body = read_limited(response, MAX_PRESENTATION_RESPONSE_BYTES)
             .await
             .map_err(DcpError::CredentialService)?;
-        let message: PresentationResponseMessage = serde_json::from_slice(&body).map_err(|e| {
+        let unreadable = |e: &dyn std::fmt::Display| {
             DcpError::InvalidPresentation(format!("not a PresentationResponseMessage: {e}"))
-        })?;
+        };
+        let message: PresentationResponse =
+            serde_json::from_slice(&body).map_err(|e| unreadable(&e))?;
+        if optional.is_empty() && !message.presentation.iter().all(Value::is_string) {
+            return Err(unreadable(&"a presentation is not a JWT"));
+        }
         if message.presentation.is_empty() {
             return Err(DcpError::InvalidPresentation(
                 "the response holds no presentation".to_string(),
@@ -470,13 +518,21 @@ impl Dcp {
         }
 
         let now = now_secs();
+        let fetched = Fetched::default();
         let mut credentials = Vec::new();
+        // Checked last, as they may be left out.
+        let mut spare = Vec::new();
+        let lenient = !optional.is_empty();
         for vp in &message.presentation {
-            let (model, vcs) = match self.verify_presentation(verified, vp, now)? {
+            let Some(vp) = vp.as_str() else {
+                tracing::info!(%participant, "a presentation that is not a JWT is left out");
+                continue;
+            };
+            let (model, vcs) = match self.verify_presentation(verified, vp, lenient, now)? {
                 Some(presentation) => presentation,
                 // A hub sends one presentation per data model: this one may
                 // only be there because more was asked.
-                None if !optional.is_empty() => {
+                None if lenient => {
                     tracing::info!(%participant, "a presentation of an unsupported data model is left out");
                     continue;
                 }
@@ -487,12 +543,11 @@ impl Dcp {
                 }
             };
             for vc in vcs {
-                match self.verify_credential(participant, &vc, model, now).await {
-                    Ok(vc) => credentials.push(vc),
-                    Err(error) if may_do_without(&vc) => {
-                        tracing::info!(%participant, %error, "an optional credential is left out")
-                    }
-                    Err(error) => return Err(error),
+                if may_do_without(&vc) {
+                    spare.push((model, vc));
+                } else {
+                    let checked = self.verify_credential(participant, &vc, model, now, &fetched);
+                    credentials.push(checked.await?);
                 }
             }
         }
@@ -501,17 +556,58 @@ impl Dcp {
                 return Err(DcpError::MissingCredentialType(required));
             }
         }
+        let optional = self.verify_optional(participant, spare, now, &fetched);
+        credentials.extend(optional.await);
         Ok(credentials)
+    }
+
+    /// Those of the credentials that pass every check in time.
+    async fn verify_optional(
+        &self,
+        participant: &str,
+        mut spare: Vec<(DataModel, String)>,
+        now: u64,
+        fetched: &Fetched,
+    ) -> Vec<VerifiedCredential> {
+        if spare.len() > MAX_OPTIONAL_CHECKS {
+            let left_out = spare.len() - MAX_OPTIONAL_CHECKS;
+            tracing::info!(%participant, left_out, "too many optional credentials");
+            spare.truncate(MAX_OPTIONAL_CHECKS);
+        }
+        let mut unfinished = spare.len();
+        let mut checks = Vec::new();
+        for (model, vc) in &spare {
+            checks.push(self.verify_credential(participant, vc, *model, now, fetched));
+        }
+        let mut checks = stream::iter(checks).buffer_unordered(OPTIONAL_CHECKS_AT_ONCE);
+        let mut good = Vec::new();
+        let all = async {
+            while let Some(checked) = checks.next().await {
+                unfinished -= 1;
+                match checked {
+                    Ok(vc) => good.push(vc),
+                    Err(error) => {
+                        tracing::info!(%participant, %error, "an optional credential is left out")
+                    }
+                }
+            }
+        };
+        if tokio::time::timeout(OPTIONAL_DEADLINE, all).await.is_err() {
+            tracing::info!(%participant, unfinished, "optional credentials not checked in time");
+        }
+        good
     }
 
     /// Checks one JWT VP and returns its data model and the JWT VCs it holds,
     /// or `None` if its data model isn't supported.
     /// A VC 2.0 one may come in a second JWT, as EDC's hub sends it by
-    /// default; each is checked in full.
+    /// default; each is checked in full. A credential that is not a JWT is an
+    /// error, or left out if `lenient`.
     fn verify_presentation(
         &self,
         verified: &VerifiedToken,
         vp: &str,
+        lenient: bool,
         now: u64,
     ) -> Result<Option<(DataModel, Vec<String>)>, DcpError> {
         let mut payload = self.verify_presentation_jwt(verified, vp, now)?;
@@ -544,10 +640,15 @@ impl Dcp {
             DataModel::V1_1 => Value::as_str(vc),
             DataModel::V2_0 => enveloped(vc, "EnvelopedVerifiableCredential", "application/vc+jwt"),
         };
-        let vcs = vcs.iter().map(|vc| jws(vc).map(String::from));
-        let vcs: Option<Vec<String>> = vcs.collect();
-        let vcs = vcs.ok_or_else(|| invalid("only JWT credentials are supported"))?;
-        Ok(Some((model, vcs)))
+        let vcs = vcs.iter().filter_map(|vc| match jws(vc) {
+            Some(jws) => Some(Ok(jws.to_string())),
+            None if lenient => {
+                tracing::info!("a credential that is not a JWT is left out");
+                None
+            }
+            None => Some(Err(invalid("only JWT credentials are supported"))),
+        });
+        Ok(Some((model, vcs.collect::<Result<_, _>>()?)))
     }
 
     /// The payload of a JWT the participant signed for this connector.
@@ -584,15 +685,16 @@ impl Dcp {
         jws: &str,
         model: DataModel,
         now: u64,
+        fetched: &Fetched,
     ) -> Result<VerifiedCredential, DcpError> {
-        let (credential, claims) = self.verify_issued(jws, now).await?;
+        let (credential, claims) = self.verify_issued(jws, now, fetched).await?;
         if claims.data_model != model {
             return Err(DcpError::InvalidPresentation(
                 "a credential is of another data model than its presentation".to_string(),
             ));
         }
         check_subject(&credential.payload, model, participant)?;
-        self.check_status(credential.vc(), now).await?;
+        self.check_status(credential.vc(), now, fetched).await?;
         Ok(VerifiedCredential {
             id: claims.id,
             issuer: claims.issuer,
@@ -607,6 +709,7 @@ impl Dcp {
         &self,
         jws: &str,
         now: u64,
+        fetched: &Fetched,
     ) -> Result<(IssuedCredential, CredentialClaims), DcpError> {
         let (_, header, payload) =
             decode_jws_unverified(jws).map_err(DcpError::InvalidCredential)?;
@@ -616,7 +719,12 @@ impl Dcp {
         }
         let kid = str_claim(&header, "kid")
             .ok_or_else(|| DcpError::InvalidCredential("no kid".to_string()))?;
-        let document = self.resolve(&claims.issuer).await?;
+        self.check_did(&claims.issuer)?;
+        let resolve = resolve_did(&self.http, &claims.issuer, self.config.insecure_http);
+        let resolve = async { resolve.await.map(Arc::new) };
+        let document = once(&fetched.documents, &claims.issuer, resolve)
+            .await
+            .map_err(DcpError::DidResolution)?;
         let key = find_verifying_key(&document, kid).map_err(DcpError::InvalidCredential)?;
         verify_jws_signature(jws, &key).map_err(DcpError::InvalidCredential)?;
         let model = claims.data_model;

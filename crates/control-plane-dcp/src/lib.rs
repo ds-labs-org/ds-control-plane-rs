@@ -274,8 +274,9 @@ impl Dcp {
     }
 
     /// [`Self::authenticate`], asking also for credentials of the `optional`
-    /// types. The caller may do without: one that is missing, or that fails a
-    /// check, is not among those returned.
+    /// types. The caller may do without: one that is missing, fails a check or
+    /// isn't checked in time (3 s for all; 50 at most are checked) is not
+    /// among those returned.
     #[cfg(feature = "optional-credentials")]
     pub async fn authenticate_asking(
         &self,
