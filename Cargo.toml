@@ -67,7 +67,7 @@ urlencoding = "2"
 # Oxigraph 0.5 with the `oxnative` storage (pure Rust, needs Rust 1.90). Every
 # crate of its family used here must come from the same revision.
 [patch.crates-io]
-oxigraph = { git = "https://github.com/contreforts-ai/oxigraph", rev = "232087d6713dbdeec27c70464b871d38fc05f155" }
-oxrdf = { git = "https://github.com/contreforts-ai/oxigraph", rev = "232087d6713dbdeec27c70464b871d38fc05f155" }
-oxttl = { git = "https://github.com/contreforts-ai/oxigraph", rev = "232087d6713dbdeec27c70464b871d38fc05f155" }
-spargebra = { git = "https://github.com/contreforts-ai/oxigraph", rev = "232087d6713dbdeec27c70464b871d38fc05f155" }
+oxigraph = { git = "https://github.com/contreforts-ai/oxigraph", rev = "2fb7107e4cb42492bd50e54f78887598f8a29a70" }
+oxrdf = { git = "https://github.com/contreforts-ai/oxigraph", rev = "2fb7107e4cb42492bd50e54f78887598f8a29a70" }
+oxttl = { git = "https://github.com/contreforts-ai/oxigraph", rev = "2fb7107e4cb42492bd50e54f78887598f8a29a70" }
+spargebra = { git = "https://github.com/contreforts-ai/oxigraph", rev = "2fb7107e4cb42492bd50e54f78887598f8a29a70" }
