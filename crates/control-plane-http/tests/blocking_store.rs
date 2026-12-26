@@ -2,6 +2,9 @@
 //! must not park a Tokio worker: requests that never touch the store keep
 //! being served while the store is busy.
 
+// Asks a provider without DCP, which with the feature shows nothing.
+#![cfg(not(feature = "catalog-access-policy"))]
+
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};

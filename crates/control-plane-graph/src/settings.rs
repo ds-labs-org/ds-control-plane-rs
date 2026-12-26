@@ -51,7 +51,7 @@ impl ConnectorSettings {
     }
 }
 
-fn settings_graph() -> NamedNode {
+pub(crate) fn settings_graph() -> NamedNode {
     iri(SETTINGS_GRAPH.to_string())
 }
 
@@ -121,7 +121,7 @@ fn read_dataset(r: &Reader<'_>, node: &NamedNode) -> Result<Record<Dataset>, Gra
 /// Refuses to write `node` as a `class` record when it is the settings
 /// node or already holds a record of another type: `replace` would
 /// otherwise silently delete that record.
-fn check_kind(r: &Reader<'_>, node: &NamedNode, class: &str) -> Result<(), GraphError> {
+pub(crate) fn check_kind(r: &Reader<'_>, node: &NamedNode, class: &str) -> Result<(), GraphError> {
     let conflict = |reason: String| GraphError::Conflict {
         node: node.as_str().to_string(),
         kind: class.to_string(),
@@ -304,6 +304,10 @@ impl ControlPlaneGraph {
         let mut w = Writer::new(&graph);
         w.add_type(node.clone(), dcat("Dataset"));
         w.add_date_time(node.clone(), dcterms("modified"), Utc::now());
+        // Who sees it is not part of the dataset as pushed: it stays.
+        for policy in r.objects(node.as_ref().into(), &dscp("accessPolicy"))? {
+            w.add(node.clone(), dscp("accessPolicy"), policy);
+        }
         for (i, offer) in dataset.has_policy.iter().enumerate() {
             write_offer(&mut w, node.clone(), odrl("hasPolicy"), i, offer);
         }

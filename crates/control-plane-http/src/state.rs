@@ -10,6 +10,7 @@ use control_plane_core::common::{Offer, Rule};
 use control_plane_dcp::Dcp;
 use control_plane_graph::{ConnectorSettings, ControlPlaneGraph, GraphError};
 
+use crate::access::{self, Caller};
 use crate::callback::Callbacks;
 use crate::config::Config;
 use crate::consumer::Addresses;
@@ -128,15 +129,25 @@ impl AppState {
         Some(state.with_graph(f).await)
     }
 
-    /// The catalog, built from the datasets in the settings graph.
-    pub async fn catalog(&self) -> Result<Catalog, GraphError> {
+    /// The catalog: the datasets of the settings graph that `caller` sees.
+    pub async fn catalog(&self, caller: Caller) -> Result<Catalog, GraphError> {
         Ok(Catalog {
             context: control_plane_core::dsp_context(),
             id: self.settings.catalog_id.clone(),
             type_: "Catalog".to_string(),
             participant_id: self.settings.agent_id.clone(),
             service: vec![self.data_service()],
-            dataset: self.with_graph(|g| g.datasets()).await?,
+            dataset: self
+                .with_graph(move |g| {
+                    let mut seen = Vec::new();
+                    for dataset in g.datasets()? {
+                        if access::sees(g, &caller, &dataset.id)? {
+                            seen.push(dataset);
+                        }
+                    }
+                    Ok::<_, GraphError>(seen)
+                })
+                .await?,
         })
     }
 }

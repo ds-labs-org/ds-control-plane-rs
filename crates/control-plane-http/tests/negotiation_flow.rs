@@ -4,6 +4,9 @@
 //! agreement it has finalized. A small axum server stands in for the
 //! Consumer and records what it receives.
 
+// Asks a provider without DCP, which with the feature shows nothing.
+#![cfg(not(feature = "catalog-access-policy"))]
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

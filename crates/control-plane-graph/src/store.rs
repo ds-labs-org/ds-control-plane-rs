@@ -209,7 +209,7 @@ impl ControlPlaneGraph {
 
     /// Every quad in `graph` whose subject is `node` or a blank node
     /// reachable from it.
-    fn tree(
+    pub(crate) fn tree(
         &self,
         graph: &NamedNode,
         node: NamedOrBlankNodeRef<'_>,

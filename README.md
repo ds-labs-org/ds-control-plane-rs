@@ -61,8 +61,12 @@ a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
   Agreement's `assignee` is the counterparty's DID, and only that
   participant may act on its negotiations, agreements and transfers (403
   otherwise). See "DCP authentication" in `ARCHITECTURE.md`.
-- **Policy**: an always-allow stub — the provider agrees to every offer,
-  with no ODRL constraint evaluation.
+- **Who sees a dataset**: optional, a build with the Cargo feature
+  `catalog-access-policy`. On, a caller is shown, and may negotiate, only the
+  datasets whose access policy admits it. Off (the default), everyone sees
+  every dataset. See "Who sees a dataset" below.
+- **Policy of an offer**: an always-allow stub — the provider agrees to every
+  offer, with no ODRL constraint evaluation.
 - **Consumer role**: optional. A management API for this participant's own
   systems reads other participants' catalogs, negotiates with them and
   requests transfers. An agreement is verified only if it is what was asked
@@ -191,6 +195,49 @@ ask $api/negotiations/$id                  # until FINALIZED; then agreement."@i
 ask $api/transfers -d '{"agreementId": "...", "format": "HttpData-PULL"}'
 ask $api/transfers/$transfer/data-address  # once STARTED
 ```
+
+### Who sees a dataset
+
+```sh
+cargo build --release -p control-plane-http --features catalog-access-policy
+```
+
+A dataset then needs an **access policy**, which is not its offer and is never
+published. Without one, or if its policy can't be read or applied, it is hidden
+from everyone, and so is every dataset with DCP off, since no caller is known.
+A hidden dataset is answered like one that doesn't exist, in the catalog, by id
+and in a negotiation. An agreement already obtained stays good.
+
+Policies are written through the management API (ids percent-encoded):
+
+```sh
+curl -X PUT $api/access-policies/urn:uuid:sales-only -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' -d '{
+  "@type": "Set",
+  "permission": [{"action": "access", "constraint": [
+    {"leftOperand": "credential", "operator": "eq",
+     "rightOperand": "MembershipCredential@did:web:issuer.example"},
+    {"leftOperand": "participant", "operator": "isAnyOf",
+     "rightOperand": ["did:web:crm.example", "did:web:bot.example"]}]}]}'
+curl -X PUT $api/datasets/urn:uuid:orders/access-policy -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' -d '{"policyId": "urn:uuid:sales-only"}'
+```
+
+One permission whose constraints are all met is enough; a prohibition wins. The
+action is always `access`: `read` and `use` are rights to the data, and refused
+here. The operands are:
+
+| Operand | What it holds | Operators |
+|---|---|---|
+| `participant` | the caller's DID | `eq`, `neq`, `isAnyOf`, `isAllOf`, `isNoneOf` |
+| `credential` | each of its credentials, as `<type>@<issuer DID>` | the same |
+| `credentialType`, `credentialIssuer` | the same, apart: tested together, they may come from two credentials | the same |
+| `dateTime` | now | `lt`, `lteq`, `gt`, `gteq` |
+
+Anything else in a policy is refused with a 400, so that none is weaker than it
+reads. The only credentials known are those of `DCP_REQUIRED_SCOPES`, which every
+caller must have. Don't prohibit a credential type: its holder may not show it.
+
+A build without the feature refuses to start on a store that holds access
+policies.
 
 ### Exchanges with EDC 1.0.0
 

@@ -7,6 +7,7 @@
 //! See `../../ARCHITECTURE.md` for what this bootstrap implements,
 //! stubs, and leaves out of scope.
 
+pub mod access;
 pub mod auth;
 pub mod callback;
 pub mod catalog;
@@ -74,6 +75,7 @@ pub async fn build_with_listener(
 ) -> anyhow::Result<App> {
     let dsp = &config.dsp_path;
     let state = Arc::new(AppState::open(config.clone())?);
+    access::check_store(&state.graph, state.dcp.is_some())?;
     // Counts by type only: decoding every record here would make startup
     // O(all records) and let one damaged record stop the server. Only
     // negotiations are read, by `resume` below, which skips damaged ones.

@@ -126,7 +126,7 @@ verifier: see "DCP authentication" below.
 
 ### Stubbed
 
-- **Policy**: always-allow. The Provider agrees to every offer as sent,
+- **Policy of an offer**: always-allow. The Provider agrees to every offer as sent,
   with no ODRL constraint evaluation and no check that the offer matches
   one in the catalog. Offers whose terms the model cannot hold (a rule's
   `duty`, `remedy` or `consequence`, a policy `profile`, a constraint's
@@ -147,7 +147,7 @@ verifier: see "DCP authentication" below.
 - **Catalog seeding**: a fresh settings graph is seeded with exactly one
   dataset id (`urn:uuid:control-plane-rs-seed-dataset`); more can be added
   only through the Contreforts connector (the management API is for the
-  consumer role). `crates/control-plane-http/tests/dsp.tck.properties`
+  consumer role and for access policies). `crates/control-plane-http/tests/dsp.tck.properties`
   uses the TCK's own documented `CAT_<NN>_DATASETID` per-test override to
   point `CAT:01-01`/`CAT:01-02` at this fixed id, which is what lets the
   whole `CAT` group pass — see "TCK conformance snapshot". The TCK's
@@ -328,6 +328,34 @@ Consumer's DID, queries its Credential Service, and resolves the DID and
 fetches the status list of each credential's issuer (so a revocation counts from
 the next request; EDC caches lists), and each message sent asks for a token. The
 jti cache is in memory and capped, so it forgets on restart.
+
+## Who sees a dataset
+
+**2026-12-25.** The Cargo feature `catalog-access-policy`, off by default
+(`access.rs`; the README has the policy format). `ds-odrl-engine-rs` decides
+and no rule is written here: this control plane checks the policy, says who
+asks and applies the answer, and everything but "allow" hides the dataset.
+
+- **A build choice, not a setting**, so a deployment can't turn it off by
+  mistake. The other direction is guarded at startup: a build without it
+  refuses a store that holds access policies.
+- **Checked when written and again when used.** The engine takes a constraint on
+  an operand it isn't given as not met, which would silently undo a prohibition.
+  So every operand of the profile is always given, and any other term is an
+  error. It runs with `behaviour: closed`: open, a policy without a permission
+  would allow.
+- **An action of its own, `access`**: ODRL has none for being shown an asset.
+  `read` and `use` would be rights to its data if the policy were ever taken for
+  an offer. Tractus-X makes the same split.
+- **Negotiation too**, first request and counter-request. Otherwise a dataset
+  that is hidden could be had by whoever learns its id. A transfer needs only
+  its agreement.
+- **The store** has each policy as a `dscp:AccessPolicy` node, which a dataset
+  points at with `dscp:accessPolicy`. Pushing the dataset again keeps the link,
+  removing it drops it. The Contreforts connector shows neither.
+- **Not covered**: whether the caller is a service or an agent, its persona or
+  its tool (no credential defines them yet), and credentials beyond the required
+  ones, which are never asked for.
 
 ## The consumer role
 
