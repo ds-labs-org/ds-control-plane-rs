@@ -83,7 +83,7 @@ crates/
   control-plane-graph/  Oxigraph RDF store: the settings graph (connector
                         identity, catalog datasets and ODRL offers) and the
                         runtime graph (negotiations, transfer processes),
-                        in memory or persisted with RocksDB.
+                        in memory or on disk.
   control-plane-dcp/    DCP verifier: Self-Issued ID Token checks, the
                         presentation query to the counterparty's
                         Credential Service, the VP/VC and revocation checks, the
@@ -105,9 +105,8 @@ vendor/
 ## Building and testing
 
 `vendor/contreforts-core` is a git submodule: clone with
-`--recurse-submodules`, or run `git submodule update --init` first. The
-default build compiles RocksDB from source (needs a C++ toolchain and
-`clang`).
+`--recurse-submodules`, or run `git submodule update --init` first. It
+needs Rust 1.90.
 
 ```bash
 cargo build --workspace
@@ -126,7 +125,13 @@ Configuration is via environment variables (`crates/control-plane-http/src/confi
 `PORT` (default `8080`), `AGENT_ID`, `BASE_URL`, `DSP_PATH` (default
 `/dsp/2025-1`), and `GRAPH_STORE_PATH`: a directory for the on-disk RDF
 store, so the catalog and every negotiation and transfer process survive a
-restart. Unset, everything is kept in memory.
+restart. Unset, everything is kept in memory. The directory must be
+missing, empty, or already this store; any other is refused, so with a
+volume mounted there (ext4 has a `lost+found`), use a subdirectory of it.
+
+Releases before the move to [oxnative](https://github.com/ds-labs-org/oxnative)
+wrote that directory with RocksDB. Such a directory is refused, and left as it
+is: see ["Moving a RocksDB store"](ARCHITECTURE.md#moving-a-rocksdb-store).
 
 DCP authentication is configured with:
 

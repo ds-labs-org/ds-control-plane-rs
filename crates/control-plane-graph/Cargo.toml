@@ -8,11 +8,10 @@ publish = false
 description = "Oxigraph RDF store for ds-control-plane-rs: the connector's settings (identity, catalog datasets and their ODRL offers) and its runtime state (contract negotiations, transfer processes) as real, SPARQL-addressable triples."
 
 [features]
-default = ["rocksdb"]
-# On-disk persistence (`ControlPlaneGraph::open`). Pulls in oxigraph's
-# RocksDB backend, a from-source C++ build; turn default features off to
-# build an in-memory-only store without it.
-rocksdb = ["oxigraph/rocksdb"]
+default = ["oxnative"]
+# On-disk persistence (`ControlPlaneGraph::open`), in pure Rust; turn default
+# features off to build an in-memory-only store without it.
+oxnative = ["oxigraph/oxnative"]
 
 [dependencies]
 control-plane-core = { path = "../control-plane-core" }

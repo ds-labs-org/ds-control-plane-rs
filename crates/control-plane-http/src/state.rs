@@ -100,7 +100,7 @@ impl AppState {
 
     /// Runs `f` against the graph on Tokio's blocking pool. Every graph
     /// call is synchronous: a write waits on the store's write lock and
-    /// then commits (to RocksDB when persistent), and a read waits on the
+    /// then commits (to disk when persistent), and a read waits on the
     /// same lock while a write holds it. Called directly from a handler,
     /// that wait parks the whole worker thread, and once every worker is
     /// parked no request is served, even one that never touches the store.
@@ -117,7 +117,7 @@ impl AppState {
     }
 
     /// [`Self::with_graph`] for a background task, which holds only a
-    /// [`Weak`] handle so that it never keeps the store open (and RocksDB's
+    /// [`Weak`] handle so that it never keeps the store open (and its
     /// exclusive lock held) after the app is dropped, e.g. while it waits
     /// up to [`crate::callback::TIMEOUT`] on a Consumer. `None` once the
     /// app is gone.

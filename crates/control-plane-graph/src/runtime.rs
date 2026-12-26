@@ -30,7 +30,7 @@ use crate::vocab::{RUNTIME_GRAPH, dcterms, dscp, dspace, odrl};
 /// The most contract negotiations the runtime graph keeps. Once a write
 /// brings the store past it, the least recently modified negotiations
 /// (by `dcterms:modified`) are evicted, in the same write. Anyone who can
-/// reach `negotiations/request` can add one, and with RocksDB they stay on
+/// reach `negotiations/request` can add one, and with an on-disk store they stay on
 /// disk, so this is the ceiling on what such a caller can make the store
 /// hold. `ds-identity-hub-rs` caps its equivalent structures the same way.
 ///

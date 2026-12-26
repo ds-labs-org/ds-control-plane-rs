@@ -213,7 +213,7 @@ async fn without_a_store_path_nothing_is_kept() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// Deletes every `predicate` triple of `subject` straight in the RocksDB
+/// Deletes every `predicate` triple of `subject` straight in the on-disk
 /// store, below the graph crate's write checks.
 fn corrupt(store: &std::path::Path, subject: &str, predicate: &str) {
     use oxigraph::model::NamedNode;

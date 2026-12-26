@@ -75,10 +75,11 @@ impl ControlPlaneGraph {
         })
     }
 
-    /// Opens (creating it if needed) a RocksDB-backed store at `path`, so
+    /// Opens (creating it if needed) an on-disk store at `path`, so
     /// settings and runtime state survive a restart. Only one process may
-    /// hold a given path open read-write at a time.
-    #[cfg(feature = "rocksdb")]
+    /// hold a given path open at a time. A RocksDB store, which earlier
+    /// releases wrote, is refused.
+    #[cfg(feature = "oxnative")]
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, GraphError> {
         Ok(Self {
             store: Store::open(path)?,
@@ -87,7 +88,7 @@ impl ControlPlaneGraph {
     }
 
     /// Flushes buffered writes to disk (a no-op for an in-memory store).
-    #[cfg(feature = "rocksdb")]
+    #[cfg(feature = "oxnative")]
     pub fn flush(&self) -> Result<(), GraphError> {
         Ok(self.store.flush()?)
     }
