@@ -531,7 +531,7 @@ are already gone and fail with `GraphError::Missing`. Reads run alongside
 each other but wait for an in-flight write. Since every graph call
 blocks, HTTP handlers make them through `AppState::with_graph`, which runs
 them on Tokio's blocking pool: a handler waiting on the lock or on a
-RocksDB commit never parks a worker thread, so requests that don't touch
+commit to disk never parks a worker thread, so requests that don't touch
 the store are still served while it is busy.
 Datasets, data services and the settings node share the settings graph, so
 `put_dataset` and `put_settings` first check that no IRI they are about to
@@ -547,14 +547,16 @@ distribution in the same push is a `GraphError::Conflict` too. A dataset
 and its new data services are written in one transaction.
 
 **Persistence:** set `GRAPH_STORE_PATH` (the variable Contreforts' own
-`GraphConfig` reads) to a directory and the store is RocksDB-backed:
+`GraphConfig` reads) to a directory and the store is on disk:
 the catalog, negotiations and transfer processes survive a restart
 (`crates/control-plane-http/tests/persistence.rs` drives the real router,
 restarts on the same directory and reads everything back, including
 negotiations a restart caught in flight, which are resumed). Unset, the
-store is in memory as before. RocksDB is oxigraph's `rocksdb` feature,
-a from-source C++ build, on by default through `control-plane-graph`'s
-own `rocksdb` feature. Only one process can hold a store directory open:
+store is in memory as before. The storage is
+[oxnative](https://github.com/ds-labs-org/oxnative), in pure Rust, on by
+default through `control-plane-graph`'s own `oxnative` feature. Only the
+contreforts-ai fork of Oxigraph has it: the workspace's `[patch.crates-io]`
+puts that fork in place of the released crates. Only one process can hold a store directory open:
 while the server runs, a separate process cannot open `GRAPH_STORE_PATH`
 (and an in-memory store cannot be shared at all). Connector writes to a
 running server therefore go through the server's own handle, `App::graph`
@@ -596,7 +598,7 @@ here has been run against a real Contreforts deployment
 (`contreforts-product` is private).
 
 **Bounded runtime graph:** anyone who can reach `negotiations/request` or
-`transfers/request` adds a record, and with RocksDB it stays on disk, so
+`transfers/request` adds a record, and with an on-disk store it stays there, so
 the runtime graph is capped the way `ds-identity-hub-rs` caps its
 equivalent structures: `put_negotiation`/`put_transfer` keep at most
 `MAX_NEGOTIATIONS`/`MAX_TRANSFERS` (2048 each) and, inside the same write
@@ -613,6 +615,24 @@ policy accepts any). Finalized negotiations hold the agreements transfers
 depend on, so eviction removes every other negotiation first; the record
 being written is never a candidate, so once every other negotiation is
 finalized a new one evicts the oldest finalized one rather than itself.
+
+### Moving a RocksDB store
+
+A release before oxnative wrote `GRAPH_STORE_PATH` with RocksDB. This one
+refuses that directory and leaves it as it is. To keep its content, stop the
+server, then copy it to a new directory and point `GRAPH_STORE_PATH` there:
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" ghcr.io/oxigraph/oxigraph:0.5.8 \
+  dump --location /w/old-store --file /w/store.nq
+
+cargo install --git https://github.com/contreforts-ai/oxigraph \
+  --rev 232087d6713dbdeec27c70464b871d38fc05f155 oxigraph-cli \
+  --features oxigraph/oxnative --root oxnative-cli
+oxnative-cli/bin/oxigraph load --location new-store --file store.nq
+```
+
+The first tool reads RocksDB, the second writes oxnative.
 
 ## TCK conformance snapshot
 

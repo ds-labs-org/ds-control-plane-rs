@@ -48,7 +48,7 @@ pub struct App {
     pub signaling: Option<(tokio::net::TcpListener, Router)>,
     /// The management API and its own listener, when it is on.
     pub management: Option<(tokio::net::TcpListener, Router)>,
-    /// The store the router serves. A persistent store holds RocksDB's
+    /// The store the router serves. A persistent store holds an
     /// exclusive lock, so no other process can open it while the server
     /// runs: in-process code (a Contreforts `ControlPlaneConnector` in
     /// particular) shares this handle instead, and its writes are served
