@@ -4,13 +4,27 @@
 
 use super::catalog_access::{ORDERS, allow_if, protect, sees, test, with_orders_and};
 use super::*;
+use control_plane_http::settings::Settings;
 
 const AUDITOR: &str = "AuditorCredential";
+
+/// The settings kept in `dir`, and their key.
+fn kept_in(dir: &std::path::Path) -> anyhow::Result<Settings> {
+    std::fs::create_dir_all(dir)?;
+    let key = dir.join("key");
+    std::fs::write(&key, [7; 32])?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Settings::open(dir, key)
+}
 
 /// A control plane that shows [`ORDERS`] to auditors, and asks for that
 /// credential.
 async fn for_auditors(trusted: &[&Issuer], store: &std::path::Path) -> ControlPlane {
-    let cp = with_orders_and(trusted, |c| c.config_store_path = Some(store.to_path_buf())).await;
+    let cp = with_orders_and(trusted, |c| c.settings = Some(kept_in(store).unwrap())).await;
     protect(
         &cp,
         allow_if(json!([test("credentialType", "eq", AUDITOR)])),
@@ -235,7 +249,7 @@ async fn an_offer_and_its_transfers_may_need_it() {
     let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
     let dir = tempfile::tempdir().unwrap();
     let cp = ControlPlane::start_with(&[&issuer, &chamber], |c| {
-        c.config_store_path = Some(dir.path().to_path_buf());
+        c.settings = Some(kept_in(dir.path()).unwrap());
         c.management = Some(ManagementConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             token: MANAGEMENT_TOKEN.to_string(),
@@ -351,8 +365,11 @@ async fn the_setting_is_checked_and_kept() {
     // As a restart would find it.
     let copy = dir.path().join("copy");
     std::fs::create_dir(&copy).unwrap();
-    copy_dir(&store.join("store"), &copy.join("store"));
-    let restarted = with_orders_and(&[&issuer], |c| c.config_store_path = Some(copy.clone())).await;
+    for part in ["store", "secrets"] {
+        copy_dir(&store.join(part), &copy.join(part));
+    }
+    let restarted =
+        with_orders_and(&[&issuer], |c| c.settings = Some(kept_in(&copy).unwrap())).await;
     assert_eq!(
         manage(&restarted, "GET", path, json!({})).await,
         (200, kept)
@@ -381,18 +398,18 @@ async fn a_stored_setting_that_became_required_stops_the_start() {
         let mut dcp = dcp_config(&hub, &[&issuer]);
         let scope = |ty: &&str| format!("org.eclipse.dspace.dcp.vc.type:{ty}:read");
         dcp.required_scopes = scopes.iter().map(scope).collect();
-        Config {
+        anyhow::Ok(Config {
             port: 0,
             dcp: Some(dcp),
-            config_store_path: Some(dir.path().to_path_buf()),
+            settings: Some(kept_in(dir.path())?),
             management: Some(ManagementConfig {
                 bind: "127.0.0.1:0".parse().unwrap(),
                 token: MANAGEMENT_TOKEN.to_string(),
             }),
             ..Config::default()
-        }
+        })
     };
-    let app = control_plane_http::build(config(&[MEMBERSHIP])).await;
+    let app = control_plane_http::build(config(&[MEMBERSHIP]).unwrap()).await;
     let (listener, router) = app.unwrap().management.unwrap();
     let url = format!(
         "http://{}/management/v1/optional-credentials",
@@ -410,9 +427,12 @@ async fn a_stored_setting_that_became_required_stops_the_start() {
     let mut refused = String::new();
     // The connection just served may hold the store a moment longer.
     for _ in 0..50 {
-        refused = match control_plane_http::build(config(&[MEMBERSHIP, AUDITOR])).await {
-            Ok(_) => panic!("started"),
-            Err(e) => format!("{e:#}"),
+        refused = match config(&[MEMBERSHIP, AUDITOR]) {
+            Ok(config) => match control_plane_http::build(config).await {
+                Ok(_) => panic!("started"),
+                Err(e) => format!("{e:#}"),
+            },
+            Err(held) => format!("{held:#}"),
         };
         if refused.contains(AUDITOR) {
             return;
