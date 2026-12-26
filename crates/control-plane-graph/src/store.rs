@@ -62,6 +62,9 @@ pub struct ControlPlaneGraph {
     /// store. Oxigraph takes a fresh snapshot per `quads_for_pattern`, and
     /// a record is read with many of them.
     lock: RwLock<()>,
+    /// How many times [`Self::flush`] ran.
+    #[cfg(test)]
+    pub(crate) flushes: std::sync::atomic::AtomicUsize,
 }
 
 impl ControlPlaneGraph {
@@ -72,6 +75,8 @@ impl ControlPlaneGraph {
         Ok(Self {
             store: Store::new()?,
             lock: RwLock::new(()),
+            #[cfg(test)]
+            flushes: Default::default(),
         })
     }
 
@@ -84,12 +89,18 @@ impl ControlPlaneGraph {
         Ok(Self {
             store: Store::open(path)?,
             lock: RwLock::new(()),
+            #[cfg(test)]
+            flushes: Default::default(),
         })
     }
 
     /// Flushes buffered writes to disk (a no-op for an in-memory store).
+    /// Every write does it already.
     #[cfg(feature = "oxnative")]
     pub fn flush(&self) -> Result<(), GraphError> {
+        #[cfg(test)]
+        self.flushes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self.store.flush()?)
     }
 
@@ -127,7 +138,8 @@ impl ControlPlaneGraph {
 
     /// [`Self::replace`] for several records in one transaction, so either
     /// every record is rewritten or none is. When a root appears more than
-    /// once, its last entry wins.
+    /// once, its last entry wins. They are on disk when it returns. If that
+    /// last step fails, it is an error although readers see the new records.
     pub(crate) fn replace_all(
         &self,
         graph: &NamedNode,
@@ -152,6 +164,9 @@ impl ControlPlaneGraph {
             }
         }
         transaction.commit()?;
+        // A commit alone can still be lost to a power failure.
+        #[cfg(feature = "oxnative")]
+        self.flush()?;
         Ok(())
     }
 
@@ -204,6 +219,7 @@ impl ControlPlaneGraph {
         for quad in &old {
             transaction.remove(quad);
         }
+        // Not flushed: the next write redoes an eviction that is lost.
         transaction.commit()?;
         Ok(())
     }
