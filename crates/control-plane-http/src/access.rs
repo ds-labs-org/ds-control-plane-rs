@@ -37,8 +37,8 @@ pub fn sees(_: &ControlPlaneGraph, _: &Caller, _: &str) -> Result<bool, GraphErr
 
 /// Refuses to start on a store whose access policies would be ignored.
 #[cfg(not(feature = "catalog-access-policy"))]
-pub fn check_store(graph: &ControlPlaneGraph, _: bool) -> anyhow::Result<()> {
-    let policies = graph.access_policy_count()?;
+pub fn check_store(state: &crate::state::AppState) -> anyhow::Result<()> {
+    let policies = state.graph.access_policy_count()?;
     anyhow::ensure!(
         policies == 0,
         "the store holds {policies} access policies, but this build would ignore them and show every dataset to everyone: build with the feature catalog-access-policy"
@@ -47,17 +47,33 @@ pub fn check_store(graph: &ControlPlaneGraph, _: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "catalog-access-policy")]
-pub fn check_store(graph: &ControlPlaneGraph, dcp: bool) -> anyhow::Result<()> {
-    let policies = graph.access_policy_count()?;
+pub fn check_store(state: &crate::state::AppState) -> anyhow::Result<()> {
+    let policies = state.graph.access_policy_count()?;
     tracing::info!(policies, "catalog access policies on");
-    if !dcp {
+    if state.dcp.is_none() {
         tracing::warn!("without DCP no caller is known, so every dataset is hidden");
+    }
+    // A damaged policy hides its datasets; it must not stop the server.
+    match state.graph.access_policies() {
+        Ok(policies) => warn_of_unmet(&policies, &asked_types(state)),
+        Err(error) => tracing::error!(%error, "unreadable access policies"),
     }
     Ok(())
 }
 
+/// The credential types callers are asked for, so the only ones a policy can
+/// know of.
 #[cfg(feature = "catalog-access-policy")]
-pub use policy::{from_json, sees, to_json};
+pub fn asked_types(state: &crate::state::AppState) -> Vec<String> {
+    let required = state.dcp.iter().flat_map(|dcp| dcp.required_types());
+    let asked = required.cloned();
+    #[cfg(feature = "optional-credentials")]
+    let asked = asked.chain(state.optional.types().to_vec());
+    asked.collect()
+}
+
+#[cfg(feature = "catalog-access-policy")]
+pub use policy::{from_json, sees, to_json, warn_of_unmet};
 
 #[cfg(feature = "catalog-access-policy")]
 mod policy {
@@ -203,14 +219,17 @@ mod policy {
         if !policy.obligation.is_empty() || policy.target.is_some() {
             return Err("an access policy has permissions and prohibitions only".to_string());
         }
-        let rules = |rules: &[Rule]| rules.iter().map(rule).collect::<Result<Vec<_>, _>>();
+        let rules = |rules: &[Rule], permits| {
+            let rules = rules.iter().map(|r| rule(r, permits));
+            rules.collect::<Result<Vec<_>, _>>()
+        };
         Ok(WirePolicy {
             id: policy.id.clone(),
             kind: "Set".to_string(),
             assigner: String::new(),
             assignee: None,
-            permissions: rules(&policy.permission)?,
-            prohibitions: rules(&policy.prohibition)?,
+            permissions: rules(&policy.permission, true)?,
+            prohibitions: rules(&policy.prohibition, false)?,
             obligations: vec![],
             conflict: odrl_engine::ConflictStrategy::Prohibit,
             inherit_from: None,
@@ -218,12 +237,32 @@ mod policy {
         })
     }
 
-    fn rule(rule: &Rule) -> Result<odrl_engine::Rule, String> {
+    /// `rule` for the engine: a permission if it `permits`, else a prohibition.
+    fn rule(rule: &Rule, permits: bool) -> Result<odrl_engine::Rule, String> {
         if rule.action != ACTION {
             return Err(format!(
                 "the action of an access policy is '{ACTION}', not '{}'",
                 rule.action
             ));
+        }
+        // A caller chooses which credentials it shows, so lacking one proves
+        // nothing: no rule may be to the advantage of who lacks it.
+        for c in &rule.constraint {
+            let on_credentials =
+                [CREDENTIAL, CREDENTIAL_TYPE, CREDENTIAL_ISSUER].contains(&c.left_operand.as_str());
+            let negative = ["neq", "isNoneOf"].contains(&c.operator.as_str());
+            if on_credentials && negative == permits {
+                return Err(format!(
+                    "{} {}: a caller may leave a credential out, so {}",
+                    c.left_operand,
+                    c.operator,
+                    if permits {
+                        "a permission can't ask that it has none (neq, isNoneOf)"
+                    } else {
+                        "a prohibition can only be on not having it (neq, isNoneOf)"
+                    }
+                ));
+            }
         }
         let constraints = rule.constraint.iter().map(constraint);
         Ok(odrl_engine::Rule::new(
@@ -318,6 +357,39 @@ mod policy {
         Ok(policy)
     }
 
+    /// Logs what in `policies` can't be applied, or can't be met because no
+    /// caller is `asked` for the credential.
+    pub fn warn_of_unmet(policies: &[Offer], asked: &[String]) {
+        for policy in policies {
+            if let Err(error) = to_engine(policy) {
+                tracing::error!(policy = %policy.id, %error, "unusable access policy: its datasets are hidden");
+            }
+            for ty in never_asked(policy, asked) {
+                tracing::warn!(policy = %policy.id, credential_type = %ty, "an access policy tests a credential type no caller is asked for");
+            }
+        }
+    }
+
+    /// The credential types `policy` tests that are not `asked` for.
+    fn never_asked(policy: &Offer, asked: &[String]) -> Vec<String> {
+        let rules = policy.permission.iter().chain(&policy.prohibition);
+        let mut types: Vec<String> = rules
+            .flat_map(|rule| &rule.constraint)
+            .filter(|c| [CREDENTIAL, CREDENTIAL_TYPE].contains(&c.left_operand.as_str()))
+            .flat_map(|c| match &c.right_operand {
+                Value::Array(values) => values.as_slice(),
+                single => std::slice::from_ref(single),
+            })
+            .filter_map(Value::as_str)
+            .map(|v| v.split('@').next().unwrap_or(v).to_string())
+            // Every credential has this one.
+            .filter(|ty| ty != "VerifiableCredential" && !asked.contains(ty))
+            .collect();
+        types.sort();
+        types.dedup();
+        types
+    }
+
     pub fn to_json(policy: &Offer) -> Value {
         let mut json = json!(policy);
         json["@type"] = json!("Set");
@@ -408,6 +480,24 @@ mod policy {
             assert_eq!(admitted(&without, &[]), Ok(false));
             let types: &[(&str, &[&str])] = &[("did:web:a", &["VerifiableCredential", "A"])];
             assert_eq!(admitted(&without, types), Ok(true));
+        }
+
+        #[test]
+        fn a_type_no_one_is_asked_for_is_noticed() {
+            let policy = policy(
+                json!([
+                    test("credential", "eq", json!("A@did:web:a")),
+                    test(
+                        "credentialType",
+                        "isAnyOf",
+                        json!(["VerifiableCredential", "B"])
+                    ),
+                    test("credentialIssuer", "eq", json!("did:web:a")),
+                    test("participant", "eq", json!("did:web:me")),
+                ]),
+                json!([test("credentialType", "neq", json!("C"))]),
+            );
+            assert_eq!(never_asked(&policy, &["B".to_string()]), ["A", "C"]);
         }
 
         #[test]

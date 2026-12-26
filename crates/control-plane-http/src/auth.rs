@@ -9,6 +9,10 @@
 //! every request passes as `Participant(None)` and the `Authorization`
 //! header is ignored. `/.well-known/dspace-version` is not behind it.
 //!
+//! [`authenticate_for_access`] does the same where a dataset's access policy is
+//! applied, and asks for the optional credentials too, if there are any
+//! (feature `optional-credentials`, [`crate::optional`]).
+//!
 //! If this participant's own token service fails, the caller can't be
 //! checked but has done nothing wrong: that is a 503, which tells it to try
 //! again.
@@ -29,7 +33,7 @@ use axum::response::{IntoResponse, Response};
 use control_plane_core::catalog::CatalogError;
 use control_plane_core::negotiation::ContractNegotiationError;
 use control_plane_core::transfer::TransferErrorMessage;
-use control_plane_dcp::DcpError;
+use control_plane_dcp::{DcpError, VerifiedCredential, VerifiedToken};
 
 use crate::access::Caller;
 use crate::state::AppState;
@@ -51,21 +55,62 @@ impl Participant {
     }
 }
 
+type PathParams = Result<RawPathParams, axum::extract::rejection::RawPathParamsRejection>;
+
 /// The route layer: see the module doc.
 pub async fn authenticate(
     State(state): State<Arc<AppState>>,
-    params: Result<RawPathParams, axum::extract::rejection::RawPathParamsRejection>,
-    mut request: Request,
+    params: PathParams,
+    request: Request,
     next: Next,
 ) -> Response {
-    let (participant, caller) = match &state.dcp {
+    let checked = match &state.dcp {
+        None => None,
+        Some(dcp) => Some(dcp.authenticate(authorization(&request)).await),
+    };
+    pass(&state, params, request, next, checked).await
+}
+
+/// The route layer where access policies apply: see the module doc.
+#[cfg(feature = "optional-credentials")]
+pub async fn authenticate_for_access(
+    State(state): State<Arc<AppState>>,
+    params: PathParams,
+    request: Request,
+    next: Next,
+) -> Response {
+    let checked = match &state.dcp {
+        None => None,
+        Some(dcp) => {
+            let optional = state.optional.types();
+            Some(
+                dcp.authenticate_asking(authorization(&request), &optional)
+                    .await,
+            )
+        }
+    };
+    pass(&state, params, request, next, checked).await
+}
+
+#[cfg(not(feature = "optional-credentials"))]
+pub use authenticate as authenticate_for_access;
+
+/// Hands the request on with who sent it (`None`: DCP is off), or refuses it.
+async fn pass(
+    state: &AppState,
+    params: PathParams,
+    mut request: Request,
+    next: Next,
+    checked: Option<Result<(VerifiedToken, Vec<VerifiedCredential>), DcpError>>,
+) -> Response {
+    let (participant, caller) = match checked {
         None => (Participant(None), Caller::default()),
-        Some(dcp) => match dcp.authenticate(authorization(&request)).await {
+        Some(checked) => match checked {
             Ok((token, credentials)) => (
                 Participant(Some(token.participant_did.clone())),
                 Caller::new(token.participant_did, credentials),
             ),
-            Err(error) => return unauthenticated(&state, params, &request, &error),
+            Err(error) => return unauthenticated(state, params, &request, &error),
         },
     };
     request.extensions_mut().insert(participant);
@@ -76,7 +121,7 @@ pub async fn authenticate(
 /// The route layer of the callback routes: see the module doc.
 pub async fn authenticate_provider(
     State(state): State<Arc<AppState>>,
-    params: Result<RawPathParams, axum::extract::rejection::RawPathParamsRejection>,
+    params: PathParams,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -100,7 +145,7 @@ fn authorization(request: &Request) -> Option<&str> {
 
 fn unauthenticated(
     state: &AppState,
-    params: Result<RawPathParams, axum::extract::rejection::RawPathParamsRejection>,
+    params: PathParams,
     request: &Request,
     error: &DcpError,
 ) -> Response {

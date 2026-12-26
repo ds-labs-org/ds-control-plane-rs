@@ -114,6 +114,22 @@ pub fn credential_type_of_scope(scope: &str) -> Option<String> {
     (!ty.is_empty()).then(|| ty.to_string())
 }
 
+/// The types an unverified credential of either data model claims, whether or
+/// not this build supports it.
+fn claimed_types(jws: &str) -> Vec<String> {
+    let Ok((_, _, payload)) = decode_jws_unverified(jws) else {
+        return vec![];
+    };
+    [&payload["type"], &payload["vc"]["type"]]
+        .into_iter()
+        .flat_map(|ty| match ty {
+            Value::Array(types) => types.as_slice(),
+            single => std::slice::from_ref(single),
+        })
+        .filter_map(|ty| ty.as_str().map(String::from))
+        .collect()
+}
+
 fn str_claim<'a>(payload: &'a Value, name: &str) -> Option<&'a str> {
     payload.get(name).and_then(Value::as_str)
 }
@@ -372,6 +388,36 @@ impl Dcp {
         verified: &VerifiedToken,
         required_scopes: &[String],
     ) -> Result<Vec<VerifiedCredential>, DcpError> {
+        self.query_credentials(verified, required_scopes, &[]).await
+    }
+
+    /// [`Self::verify_credentials`], asking for the `optional` types too (none
+    /// without the feature `optional-credentials`). One of those that is
+    /// missing or fails a check is left out: only what was asked beyond the
+    /// required scopes, never a credential that claims a required type.
+    pub(crate) async fn query_credentials(
+        &self,
+        verified: &VerifiedToken,
+        required_scopes: &[String],
+        optional: &[String],
+    ) -> Result<Vec<VerifiedCredential>, DcpError> {
+        let required_types: Vec<String> = required_scopes
+            .iter()
+            .filter_map(|scope| credential_type_of_scope(scope))
+            .collect();
+        let optional_scopes = optional
+            .iter()
+            .map(|ty| format!("{VC_TYPE_SCOPE_PREFIX}{ty}:read"));
+        let scopes: Vec<String> = required_scopes
+            .iter()
+            .cloned()
+            .chain(optional_scopes)
+            .collect();
+        let may_do_without = |jws: &str| {
+            let types = claimed_types(jws);
+            types.iter().any(|ty| optional.contains(ty))
+                && !types.iter().any(|ty| required_types.contains(ty))
+        };
         let participant = verified.participant_did.as_str();
         let access_token = verified
             .access_token
@@ -395,7 +441,7 @@ impl Dcp {
         let query = json!({
             "@context": [DCP_CONTEXT],
             "type": "PresentationQueryMessage",
-            "scope": required_scopes,
+            "scope": scopes,
         });
         let response = self
             .http
@@ -426,16 +472,31 @@ impl Dcp {
         let now = now_secs();
         let mut credentials = Vec::new();
         for vp in &message.presentation {
-            let (model, vcs) = self.verify_presentation(verified, vp, now)?;
+            let (model, vcs) = match self.verify_presentation(verified, vp, now)? {
+                Some(presentation) => presentation,
+                // A hub sends one presentation per data model: this one may
+                // only be there because more was asked.
+                None if !optional.is_empty() => {
+                    tracing::info!(%participant, "a presentation of an unsupported data model is left out");
+                    continue;
+                }
+                None => {
+                    return Err(DcpError::InvalidPresentation(
+                        "not of a supported data model".to_string(),
+                    ));
+                }
+            };
             for vc in vcs {
-                let vc = self.verify_credential(participant, &vc, model, now).await?;
-                credentials.push(vc);
+                match self.verify_credential(participant, &vc, model, now).await {
+                    Ok(vc) => credentials.push(vc),
+                    Err(error) if may_do_without(&vc) => {
+                        tracing::info!(%participant, %error, "an optional credential is left out")
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
-        for scope in required_scopes {
-            let Some(required) = credential_type_of_scope(scope) else {
-                continue;
-            };
+        for required in required_types {
             if !credentials.iter().any(|c| c.types.contains(&required)) {
                 return Err(DcpError::MissingCredentialType(required));
             }
@@ -443,7 +504,8 @@ impl Dcp {
         Ok(credentials)
     }
 
-    /// Checks one JWT VP and returns its data model and the JWT VCs it holds.
+    /// Checks one JWT VP and returns its data model and the JWT VCs it holds,
+    /// or `None` if its data model isn't supported.
     /// A VC 2.0 one may come in a second JWT, as EDC's hub sends it by
     /// default; each is checked in full.
     fn verify_presentation(
@@ -451,7 +513,7 @@ impl Dcp {
         verified: &VerifiedToken,
         vp: &str,
         now: u64,
-    ) -> Result<(DataModel, Vec<String>), DcpError> {
+    ) -> Result<Option<(DataModel, Vec<String>)>, DcpError> {
         let mut payload = self.verify_presentation_jwt(verified, vp, now)?;
         let wrapped = enveloped(
             &payload,
@@ -462,7 +524,9 @@ impl Dcp {
             payload = self.verify_presentation_jwt(verified, vp, now)?;
         }
         let invalid = |m: &str| DcpError::InvalidPresentation(m.to_string());
-        let model = DataModel::of(&payload, "vp").map_err(DcpError::InvalidPresentation)?;
+        let Ok(model) = DataModel::of(&payload, "vp") else {
+            return Ok(None);
+        };
         let body = model.object(&payload, "vp");
         if !has_type(body, "VerifiablePresentation") {
             return Err(invalid("not of type VerifiablePresentation"));
@@ -483,7 +547,7 @@ impl Dcp {
         let vcs = vcs.iter().map(|vc| jws(vc).map(String::from));
         let vcs: Option<Vec<String>> = vcs.collect();
         let vcs = vcs.ok_or_else(|| invalid("only JWT credentials are supported"))?;
-        Ok((model, vcs))
+        Ok(Some((model, vcs)))
     }
 
     /// The payload of a JWT the participant signed for this connector.

@@ -354,8 +354,34 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   points at with `dscp:accessPolicy`. Pushing the dataset again keeps the link,
   removing it drops it. The Contreforts connector shows neither.
 - **Not covered**: whether the caller is a service or an agent, its persona or
-  its tool (no credential defines them yet), and credentials beyond the required
-  ones, which are never asked for.
+  its tool (no credential defines them yet).
+
+### Optional credentials
+
+**2026-12-26.** Feature `optional-credentials`, off by default; it brings
+`catalog-access-policy`. The verifier's part is in `control-plane-dcp`
+(`Dcp::authenticate_asking`), the setting's in
+`crates/control-plane-http/src/optional.rs`.
+
+- **One query.** The required and optional scopes go in the same
+  `PresentationQueryMessage`. A Credential Service answers with what the access
+  token grants and leaves the rest out, so asking for more refuses no one (EDC's
+  hub 1.0.0 and `ds-identity-hub-rs` both do).
+- **What is left out**: a credential that fails a check and claims an optional
+  type and no required one, and a presentation of a data model this build
+  doesn't support (a hub sends one per data model, so asking for more can bring
+  one). Any other failure still refuses the caller.
+- **Only where it is used.** The catalog and contract request routes have a layer
+  of their own (`auth::authenticate_for_access`); the others, transfers included,
+  ask for the required scopes only.
+- **No rule in favour of lacking a credential.** A caller can always leave one
+  out, so `access.rs` refuses a permission on not having it and a prohibition on
+  having it.
+- **The setting** is kept by `contreforts-config`, as settings of the installation
+  (a connector has no companies): one entry per type, in a store of its own.
+  `vendor/contreforts-config` is a submodule, only compiled into this feature.
+- **EDC as a provider** refuses a caller lacking any type it asks for. Doing the
+  same there takes an extension.
 
 ## The consumer role
 

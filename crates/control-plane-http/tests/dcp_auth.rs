@@ -1800,7 +1800,9 @@ async fn manage(cp: &ControlPlane, method: &str, path: &str, body: Value) -> (u1
     let request = cp.http.request(method.parse().unwrap(), url);
     let request = request.bearer_auth(MANAGEMENT_TOKEN).json(&body);
     let answer = request.send().await.unwrap();
-    (answer.status().as_u16(), answer.json().await.unwrap())
+    let status = answer.status().as_u16();
+    // axum refuses a body of another shape in plain text.
+    (status, answer.json().await.unwrap_or(Value::Null))
 }
 
 /// The caller did nothing wrong: a 401 would end its process.

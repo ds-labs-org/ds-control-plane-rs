@@ -163,6 +163,10 @@ async fn the_setting_is_checked_and_kept() {
         let (status, body) = put(&cp, wrong.clone()).await;
         assert_eq!(status, 400, "{wrong}: {body}");
     }
+    // EDC's hub refuses a query of more than 100 scopes: too long a list would
+    // turn every caller away.
+    let many: Vec<String> = (0..51).map(|n| format!("Credential{n}")).collect();
+    assert_eq!(put(&cp, json!(many)).await.0, 400);
     let path = "/optional-credentials";
     let (status, _) = manage(&cp, "PUT", path, json!({"types": []})).await;
     assert!((400..500).contains(&status), "{status}");
