@@ -7,7 +7,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use control_plane_core::common::Agreement;
+use control_plane_core::common::{Agreement, Rule};
 use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
 use control_plane_http::config::Config;
 use tower::ServiceExt;
@@ -56,7 +56,10 @@ fn finalized_negotiation() -> ContractNegotiation {
         timestamp: chrono::Utc::now(),
         assigner: "urn:connector:ds-control-plane-rs".to_string(),
         assignee: "urn:uuid:consumer-f".to_string(),
-        permission: vec![],
+        permission: vec![Rule {
+            action: "use".to_string(),
+            constraint: vec![],
+        }],
         prohibition: vec![],
         obligation: vec![],
     });

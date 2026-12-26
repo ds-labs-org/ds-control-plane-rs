@@ -15,7 +15,7 @@ default = ["vc11"]
 # Legacy: accept counterparties' VC 1.1 credentials.
 vc11 = ["control-plane-dcp/vc11"]
 # The catalog shows a caller only the datasets whose access policy admits it.
-catalog-access-policy = ["dep:odrl-engine"]
+catalog-access-policy = []
 # Ask callers for credentials an access policy may test but no one must have.
 # Which ones is a setting, kept with contreforts-config.
 optional-credentials = [
@@ -37,7 +37,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { workspace = true }
-odrl-engine = { workspace = true, optional = true }
+odrl-engine = { workspace = true }
 contreforts-config = { workspace = true, optional = true }
 contreforts-declaration = { path = "../../vendor/contreforts-core/declaration", optional = true }
 chrono = { workspace = true }

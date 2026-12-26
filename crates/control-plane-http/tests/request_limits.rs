@@ -10,6 +10,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use control_plane_graph::ControlPlaneGraph;
 use control_plane_http::config::Config;
+use control_plane_http::offers::CheckedLater;
+use control_plane_http::state::SEED_DATASET_ID;
 use tower::ServiceExt;
 
 const DSP: &str = "/dsp/2025-1";
@@ -18,18 +20,30 @@ fn config(store: &std::path::Path) -> Config {
     Config {
         port: 0,
         store_path: Some(store.to_path_buf()),
+        checked_later: CheckedLater::parse("purpose").unwrap(),
         ..Config::default()
     }
 }
 
-async fn post(router: &axum::Router, uri: &str, body: String) -> StatusCode {
+/// Refused for its size: other offers than the published one also are.
+async fn assert_too_large(router: &axum::Router, uri: &str, rules: serde_json::Value) {
+    let (status, body) = post(router, uri, request(rules)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("at most"), "{body}");
+}
+
+async fn post(router: &axum::Router, uri: &str, body: String) -> (StatusCode, String) {
     let request = Request::builder()
         .method("POST")
         .uri(uri)
         .header("content-type", "application/json")
         .body(Body::from(body))
         .unwrap();
-    router.clone().oneshot(request).await.unwrap().status()
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+    let body = String::from_utf8(body.await.unwrap().to_vec()).unwrap();
+    (status, body)
 }
 
 fn request(rules: serde_json::Value) -> String {
@@ -38,7 +52,7 @@ fn request(rules: serde_json::Value) -> String {
         "@type": "ContractRequestMessage",
         "consumerPid": "urn:uuid:consumer",
         "offer": {
-            "@id": "urn:uuid:offer",
+            "@id": "urn:uuid:control-plane-rs-seed-offer",
             "@type": "Offer",
             "target": "urn:uuid:control-plane-rs-seed-dataset",
             "permission": rules,
@@ -62,30 +76,25 @@ async fn oversized_offers_are_rejected_and_store_nothing() {
         let negotiations = format!("{DSP}/negotiations/request");
 
         let many_rules = serde_json::Value::Array((0..1000).map(|_| rule(0, "x")).collect());
-        assert_eq!(
-            post(&app.router, &negotiations, request(many_rules)).await,
-            StatusCode::BAD_REQUEST
-        );
+        assert_too_large(&app.router, &negotiations, many_rules).await;
 
         let many_constraints = serde_json::json!([rule(1000, "x")]);
-        assert_eq!(
-            post(&app.router, &negotiations, request(many_constraints)).await,
-            StatusCode::BAD_REQUEST
-        );
+        assert_too_large(&app.router, &negotiations, many_constraints).await;
 
         let big_operand = serde_json::json!([rule(1, &"x".repeat(20_000))]);
-        assert_eq!(
-            post(&app.router, &negotiations, request(big_operand)).await,
-            StatusCode::BAD_REQUEST
-        );
+        assert_too_large(&app.router, &negotiations, big_operand).await;
 
         let huge_body = serde_json::json!([rule(1, &"x".repeat(1_500_000))]);
         assert_eq!(
-            post(&app.router, &negotiations, request(huge_body)).await,
+            post(&app.router, &negotiations, request(huge_body)).await.0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
 
-        // A normal request still goes through.
+        // A normal request, for what the dataset offers, still goes through.
+        let mut dataset = app.graph.dataset(SEED_DATASET_ID).unwrap().unwrap();
+        dataset.has_policy[0].permission =
+            serde_json::from_value(serde_json::json!([rule(2, "x")])).unwrap();
+        app.graph.put_dataset(&dataset).unwrap();
         let (status, pid) = {
             let request = Request::builder()
                 .method("POST")
@@ -106,15 +115,8 @@ async fn oversized_offers_are_rejected_and_store_nothing() {
         // A counter-offer to an existing negotiation is held to the same
         // limits.
         let many_rules = serde_json::Value::Array((0..1000).map(|_| rule(0, "x")).collect());
-        assert_eq!(
-            post(
-                &app.router,
-                &format!("{DSP}/negotiations/{pid}/request"),
-                request(many_rules)
-            )
-            .await,
-            StatusCode::BAD_REQUEST
-        );
+        let counter = format!("{DSP}/negotiations/{pid}/request");
+        assert_too_large(&app.router, &counter, many_rules).await;
     }
 
     let graph = ControlPlaneGraph::open(dir.path()).unwrap();

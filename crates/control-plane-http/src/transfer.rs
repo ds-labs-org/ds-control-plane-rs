@@ -19,7 +19,9 @@ use control_plane_core::transfer::{
 use control_plane_graph::GraphError;
 
 use crate::auth::Participant;
+use crate::conditions::Caller;
 use crate::flow::{self, Side, SignalError};
+use crate::offers::{self, Refusal};
 use crate::state::AppState;
 
 fn store_error(
@@ -141,6 +143,8 @@ enum Grant {
     NoAgreement,
     /// Finalized, but granted to another participant.
     OtherAssignee,
+    /// Its conditions are no longer met, or can't be judged.
+    Refused(Refusal),
 }
 
 /// `POST {dsp}/transfers/request` — accepted only under an `agreementId`
@@ -148,7 +152,8 @@ enum Grant {
 /// ([`ControlPlaneGraph::agreement`](control_plane_graph::ControlPlaneGraph::agreement));
 /// any other is a `TransferError` 400. With DCP on, the agreement's
 /// `assignee` must also be the authenticated participant, or it is a 403;
-/// the transfer is then bound to that participant.
+/// the transfer is then bound to that participant. The conditions of the
+/// agreement are judged again ([`offers`]), and not met they are a 403.
 ///
 /// With signaling on, the request also needs a `callbackAddress` and a
 /// `format` some registered data plane serves; that data plane is then told
@@ -157,6 +162,7 @@ enum Grant {
 pub async fn initiate_transfer(
     State(state): State<Arc<AppState>>,
     Extension(participant): Extension<Participant>,
+    Extension(caller): Extension<Caller>,
     Json(msg): Json<TransferRequestMessage>,
 ) -> impl IntoResponse {
     let provider_pid = format!("urn:uuid:{}", uuid::Uuid::new_v4());
@@ -179,10 +185,14 @@ pub async fn initiate_transfer(
         }
     }
     let mut stored = transfer.clone();
+    let later = state.config.checked_later.clone();
     let result = state
         .with_graph(move |g| match g.agreement(&stored.agreement_id)? {
             Some(a) if !participant.may_act_on(Some(&a.assignee)) => Ok(Grant::OtherAssignee),
             Some(a) => {
+                if let Err(refusal) = offers::still_met(&a, &caller, &later, chrono::Utc::now()) {
+                    return Ok(Grant::Refused(refusal));
+                }
                 if signaling {
                     let Some(plane) = g.data_plane_for(&stored.format)? else {
                         return Ok(Grant::NoDataPlane);
@@ -218,6 +228,10 @@ pub async fn initiate_transfer(
             &transfer.provider_pid,
             "the contract agreement was granted to another participant",
         ),
+        Ok(Grant::Refused(refusal)) => {
+            tracing::info!(agreement = %transfer.agreement_id, %refusal, "transfer refused");
+            forbidden(&transfer.provider_pid, &refusal.to_string())
+        }
         Ok(Grant::NoAgreement) => {
             let reason = format!(
                 "no finalized contract agreement '{}'",

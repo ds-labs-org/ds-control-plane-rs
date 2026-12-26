@@ -65,8 +65,9 @@ a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
   `catalog-access-policy`. On, a caller is shown, and may negotiate, only the
   datasets whose access policy admits it. Off (the default), everyone sees
   every dataset. See "Who sees a dataset" below.
-- **Policy of an offer**: an always-allow stub — the provider agrees to every
-  offer, with no ODRL constraint evaluation.
+- **Which offers it agrees to**: as a provider, only those its datasets
+  publish, with the same terms, and only if the caller meets their conditions.
+  See "Which offers it agrees to" below.
 - **Consumer role**: optional. A management API for this participant's own
   systems reads other participants' catalogs, negotiates with them and
   requests transfers. An agreement is verified only if it is what was asked
@@ -251,6 +252,41 @@ it has..."). Others are refused, and one already stored hides its datasets.
 A build without the feature refuses to start on a store that holds access
 policies.
 
+### Which offers it agrees to
+
+A contract request is accepted if:
+
+- its dataset exists (404 otherwise);
+- the dataset has an offer with the same `@id` and the same rules, in any order;
+- it permits something, and the caller meets the conditions for every action it
+  permits. A prohibition wins over a permission for the same action, or for one
+  that ODRL includes in it: a prohibition of `use` is also one of `read`.
+  A prohibition of less than what is permitted ("use, but don't distribute") doesn't
+  stop the agreement, which keeps it. This control plane doesn't enforce it: your
+  data planes do, or you.
+
+Anything else is a 400 that says which of these failed, and nothing is stored.
+There are no counter-offers. The conditions of an agreement are checked again
+when a transfer is requested (403 if they are no longer met).
+
+The conditions that can be checked are on `participant`, `credential`,
+`credentialType`, `credentialIssuer` and `dateTime`, with or without the `odrl:`
+prefix, and with the operators an access policy may use (see above: no rule may
+favour who lacks a credential). The first four need DCP. A credential type that
+callers aren't asked for is never met.
+
+**An offer with any other condition, or with an obligation, is refused**, until
+you name the term in `OFFER_TERMS_CHECKED_LATER`, a list separated by commas:
+
+```sh
+OFFER_TERMS_CHECKED_LATER=purpose,delete
+```
+
+The offer is then accepted and the agreement keeps the condition. A prohibition
+with such a condition is not applied at all here, whatever its other ones. This control
+plane never checks it: name only what your data planes, or you, do check. The
+terms are constraints' `leftOperand`s and obligations' `action`s.
+
 ### Credentials a caller may do without
 
 ```sh
@@ -258,7 +294,7 @@ cargo build --release -p control-plane-http --features optional-credentials
 ```
 
 This includes `catalog-access-policy`. Callers are then asked for more
-credentials than the required ones, for access policies to test. Whoever doesn't
+credentials than the required ones, for access policies and offers to test. Whoever doesn't
 show one is not turned away: they only don't see the datasets that need it.
 
 Set `CONFIG_STORE_PATH` to a directory of its own, where
@@ -270,8 +306,8 @@ request on:
 curl -X PUT $api/optional-credentials -H "Authorization: Bearer $MANAGEMENT_TOKEN" -H 'Content-Type: application/json' -d '{"credentialTypes": ["AuditorCredential"]}'
 ```
 
-- They are asked only where an access policy applies: the catalog, a dataset by
-  id, and a contract request. The required ones are asked everywhere.
+- They are asked only where an access policy or an offer applies: the catalog, a
+  dataset by id, a contract request and a transfer request. The required ones are asked everywhere.
 - One that is revoked, expired, from an issuer that isn't trusted, not a JWT, or
   whose status can't be read counts as missing, with a line in the log. A
   required one is still refused.

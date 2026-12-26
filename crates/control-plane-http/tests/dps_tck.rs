@@ -63,7 +63,10 @@ fn tck_negotiation() -> ContractNegotiation {
         timestamp: chrono::Utc::now(),
         assigner: "providerId".to_string(),
         assignee: "consumerId".to_string(),
-        permission: vec![],
+        permission: vec![control_plane_core::common::Rule {
+            action: "use".to_string(),
+            constraint: vec![],
+        }],
         prohibition: vec![],
         obligation: vec![],
     });

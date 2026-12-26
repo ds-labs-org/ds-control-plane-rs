@@ -23,6 +23,7 @@ use control_plane_core::catalog::Dataset;
 use control_plane_core::negotiation::ContractNegotiation;
 use control_plane_core::transfer::TransferProcess;
 use control_plane_graph::{ControlPlaneGraph, GraphError, Record};
+use serde_json::Value;
 
 /// A catalog dataset in the settings graph.
 pub const DATASET_KIND: &str = "ds-control-plane-rs:dataset";
@@ -152,8 +153,59 @@ impl ControlPlaneConnector {
                 operation: format!("write (kind: {})", doc.kind),
             });
         }
-        Ok(serde_json::from_value(doc.fields.clone())?)
+        let dataset: Dataset = serde_json::from_value(doc.fields.clone())?;
+        if let Some(why) = lost_terms(&dataset.id, &doc.fields) {
+            return Err(ConnectorError::Config(why));
+        }
+        Ok(dataset)
     }
+}
+
+/// The first term of the offers in `fields`, the dataset `id`, that a [`Dataset`]
+/// can't hold. It would be left out, and the offer published would then be
+/// another one, often wider: open to all instead of its `assignee`, say.
+fn lost_terms(id: &str, fields: &Value) -> Option<String> {
+    let offers = fields.get("hasPolicy").into_iter().flat_map(items);
+    for offer in offers {
+        let kinds = ["permission", "prohibition", "obligation"];
+        let held = ["@id", "@type", "target"].iter().chain(&kinds);
+        if let Some(why) = lost(offer, "an offer", held) {
+            return Some(why);
+        }
+        if let Some(target) = offer.get("target").filter(|t| !t.is_null())
+            && target != id
+        {
+            return Some(format!("an offer of '{id}' can't have the target {target}"));
+        }
+        for rule in kinds.iter().filter_map(|k| offer.get(k)).flat_map(items) {
+            let why = lost(rule, "a rule", &["@type", "action", "constraint"]);
+            let constraints = rule.get("constraint").into_iter().flat_map(items);
+            let held = ["@type", "leftOperand", "operator", "rightOperand"];
+            let mut whys = constraints.filter_map(|c| lost(c, "a constraint", &held));
+            if let Some(why) = why.or_else(|| whys.next()) {
+                return Some(why);
+            }
+        }
+    }
+    None
+}
+
+fn items(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+/// Why `object`, which is `what`, would lose something if only `held` were kept.
+/// `null` and an empty list say nothing.
+fn lost<'a>(
+    object: &Value,
+    what: &str,
+    held: impl IntoIterator<Item = &'a &'a str>,
+) -> Option<String> {
+    let held: Vec<&str> = held.into_iter().copied().collect();
+    let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+    let mut fields = object.as_object()?.iter();
+    let (key, _) = fields.find(|(key, value)| !held.contains(&key.as_str()) && !empty(value))?;
+    Some(format!("{what} can't have '{key}'"))
 }
 
 #[async_trait::async_trait]
@@ -318,6 +370,57 @@ mod tests {
                 }],
             }),
         }
+    }
+
+    /// Left out, they would make the offer another one.
+    #[tokio::test]
+    async fn an_offer_with_terms_that_would_be_lost_is_not_published() {
+        let graph = graph();
+        let connector = ControlPlaneConnector::new(graph.clone());
+        connector
+            .push(&dataset_doc("urn:uuid:there"))
+            .await
+            .unwrap();
+        let constraint =
+            serde_json::json!({"leftOperand": "dateTime", "operator": "lt", "rightOperand": "x"});
+        for (at, key) in [
+            ("", "assignee"),
+            ("", "profile"),
+            ("", "permissions"),
+            ("/permission/0", "assignee"),
+            ("/permission/0", "duty"),
+            ("/permission/0", "constraints"),
+            ("/permission/0/constraint/0", "unit"),
+            ("/permission/0/constraint/0", "refinement"),
+            ("/prohibition/0", "remedy"),
+        ] {
+            for id in ["urn:uuid:new", "urn:uuid:there"] {
+                let mut doc = dataset_doc(id);
+                let offer = &mut doc.fields["hasPolicy"][0];
+                offer["permission"][0]["constraint"] = serde_json::json!([constraint]);
+                offer["prohibition"] = serde_json::json!([{"action": "sell"}]);
+                offer.pointer_mut(at).unwrap()[key] = serde_json::json!("x");
+                let refused = if id == "urn:uuid:new" {
+                    connector.push(&doc).await
+                } else {
+                    connector.update(&doc).await
+                };
+                let error = refused.unwrap_err().to_string();
+                assert!(error.contains(&format!("'{key}'")), "{at}/{key}: {error}");
+            }
+        }
+        assert!(graph.dataset("urn:uuid:new").unwrap().is_none());
+        let kept = graph.dataset("urn:uuid:there").unwrap().unwrap();
+        assert!(kept.has_policy[0].permission[0].constraint.is_empty());
+
+        // About another dataset; then what loses nothing.
+        let mut doc = dataset_doc("urn:uuid:new");
+        doc.fields["hasPolicy"][0]["target"] = serde_json::json!("urn:uuid:other");
+        assert!(connector.push(&doc).await.is_err());
+        doc.fields["hasPolicy"][0]["target"] = serde_json::json!("urn:uuid:new");
+        doc.fields["hasPolicy"][0]["assignee"] = serde_json::Value::Null;
+        doc.fields["hasPolicy"][0]["permission"][0]["duty"] = serde_json::json!([]);
+        connector.push(&doc).await.unwrap();
     }
 
     #[tokio::test]

@@ -9,8 +9,8 @@
 //! every request passes as `Participant(None)` and the `Authorization`
 //! header is ignored. `/.well-known/dspace-version` is not behind it.
 //!
-//! [`authenticate_for_access`] does the same where a dataset's access policy is
-//! applied, and asks for the optional credentials too, if there are any
+//! [`authenticate_for_access`] does the same where a dataset's access policy, or
+//! the conditions of an offer or agreement, are applied, and asks for the optional credentials too, if there are any
 //! (feature `optional-credentials`, [`crate::optional`]).
 //!
 //! If this participant's own token service fails, the caller can't be
@@ -71,7 +71,7 @@ pub async fn authenticate(
     pass(&state, params, request, next, checked).await
 }
 
-/// The route layer where access policies apply: see the module doc.
+/// The route layer where access policies or offers apply: see the module doc.
 #[cfg(feature = "optional-credentials")]
 pub async fn authenticate_for_access(
     State(state): State<Arc<AppState>>,

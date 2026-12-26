@@ -47,7 +47,7 @@ fn initiate_request() -> Request<Body> {
         "@type": "ContractRequestMessage",
         "consumerPid": "urn:uuid:consumer",
         "offer": {
-            "@id": "urn:uuid:offer",
+            "@id": "urn:uuid:control-plane-rs-seed-offer",
             "@type": "Offer",
             "target": "urn:uuid:control-plane-rs-seed-dataset",
             "permission": [{ "action": "use" }],

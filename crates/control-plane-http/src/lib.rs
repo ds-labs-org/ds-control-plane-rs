@@ -11,12 +11,14 @@ pub mod access;
 pub mod auth;
 pub mod callback;
 pub mod catalog;
+mod conditions;
 pub mod config;
 pub mod consumer;
 pub mod flow;
 pub mod management;
 pub mod metadata;
 pub mod negotiation;
+pub mod offers;
 #[cfg(feature = "optional-credentials")]
 pub mod optional;
 pub mod signaling;
@@ -120,7 +122,8 @@ pub async fn build_with_listener(
     };
 
     let graph = state.graph.clone();
-    // Where a dataset's access policy decides.
+    // Where a dataset's access policy decides, or the conditions of an offer or
+    // agreement.
     let access_routes = Router::new()
         .route(
             &format!("{dsp}/catalog/request"),
@@ -137,6 +140,10 @@ pub async fn build_with_listener(
         .route(
             &format!("{dsp}/negotiations/{{provider_pid}}/request"),
             post(negotiation::continue_negotiation),
+        )
+        .route(
+            &format!("{dsp}/transfers/request"),
+            post(transfer::initiate_transfer),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -162,10 +169,6 @@ pub async fn build_with_listener(
         .route(
             &format!("{dsp}/transfers/{{provider_pid}}"),
             get(transfer::get_transfer),
-        )
-        .route(
-            &format!("{dsp}/transfers/request"),
-            post(transfer::initiate_transfer),
         )
         .route(
             &format!("{dsp}/transfers/{{provider_pid}}/start"),

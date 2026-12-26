@@ -1,5 +1,5 @@
 //! Credentials a caller may do without (feature `optional-credentials`): they
-//! are asked for where an access policy is applied, and one that is missing or
+//! are asked for where an access policy or an offer is applied, and one that is missing or
 //! no good only means that no policy is met by it.
 
 use super::catalog_access::{ORDERS, allow_if, protect, sees, test, with_orders_and};
@@ -229,9 +229,56 @@ async fn each_issuer_is_asked_once_and_only_so_many_are_checked() {
     assert_eq!(fetches(&chamber), (1, 1));
 }
 
+/// An offer may ask for one too, and its agreement again at the transfer.
+#[tokio::test]
+async fn an_offer_and_its_transfers_may_need_it() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let dir = tempfile::tempdir().unwrap();
+    let cp = ControlPlane::start_with(&[&issuer, &chamber], |c| {
+        c.config_store_path = Some(dir.path().to_path_buf());
+        c.management = Some(ManagementConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            token: MANAGEMENT_TOKEN.to_string(),
+        });
+    })
+    .await;
+    ask_for(&cp, json!([AUDITOR])).await;
+    let auditor = auditor(&issuer, &chamber).await;
+    let right = format!("{AUDITOR}@{}", chamber.did());
+    let permission = json!([{"action": "use", "constraint": [test("credential", "eq", right)]}]);
+    let seed = control_plane_http::state::SEED_DATASET_ID;
+    let mut dataset = cp.graph.dataset(seed).unwrap().unwrap();
+    dataset.has_policy[0].permission = serde_json::from_value(permission.clone()).unwrap();
+
+    // The agreement, made before the offer had the condition, is given it.
+    let (provider_pid, agreement) = finalized_agreement(&cp, &auditor).await;
+    let mut negotiation = cp.graph.negotiation(&provider_pid).unwrap().unwrap();
+    negotiation.agreement.as_mut().unwrap().permission =
+        serde_json::from_value(permission.clone()).unwrap();
+    cp.graph.put_negotiation(&negotiation).unwrap();
+    cp.graph.put_dataset(&dataset).unwrap();
+
+    let mut offer = contract_request("urn:uuid:c2", None);
+    offer["offer"]["permission"] = permission;
+    let transfer = transfer_request("urn:uuid:t1", agreement["@id"].as_str().unwrap());
+    for (shown, refused) in [(true, None), (false, Some((400, 403)))] {
+        if !shown {
+            auditor.granted.lock().unwrap().pop();
+        }
+        let (asked, sent) = refused.unwrap_or((201, 201));
+        for (path, body, expected) in [
+            ("/negotiations/request", &offer, asked),
+            ("/transfers/request", &transfer, sent),
+        ] {
+            let (status, body) = cp.dsp(&auditor, "POST", path, Some(body.clone())).await;
+            assert_eq!(status.as_u16(), expected, "{path}, shown: {shown}: {body}");
+        }
+    }
+}
+
 /// Nothing is asked that isn't used.
 #[tokio::test]
-async fn it_is_asked_for_only_where_an_access_policy_applies() {
+async fn it_is_asked_for_only_where_a_policy_or_an_offer_is_applied() {
     let issuer = Issuer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let cp = for_auditors(&[&issuer], dir.path()).await;
@@ -257,7 +304,7 @@ async fn it_is_asked_for_only_where_an_access_policy_applies() {
             "POST",
             "/transfers/request",
             Some(transfer_request("urn:uuid:c1", "urn:uuid:a1")),
-            false,
+            true,
         ),
         (get, "/transfers/urn:uuid:p1", None, false),
     ] {

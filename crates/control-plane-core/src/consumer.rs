@@ -4,6 +4,8 @@
 //! `providerPid` is only known once it has answered. The state machines are
 //! the ones of [`crate::negotiation`] and [`crate::transfer`].
 
+use serde_json::Value;
+
 use crate::common::{Agreement, Constraint, Offer, Rule};
 use crate::negotiation::{self, NegotiationError, NegotiationState};
 use crate::transfer::{self, DataFlow, FlowProgress, TransferError, TransferState};
@@ -132,9 +134,17 @@ pub fn mismatch(offer: &Offer, agreement: &Agreement) -> Option<String> {
     .map(|(what, _, _)| format!("the agreement's {what} are not those asked for"))
 }
 
+/// Whether two offers have the same rules, in any order. Neither their ids nor
+/// what they are about are compared.
+pub fn same_terms(a: &Offer, b: &Offer) -> bool {
+    same_rules(&a.permission, &b.permission)
+        && same_rules(&a.prohibition, &b.prohibition)
+        && same_rules(&a.obligation, &b.obligation)
+}
+
 /// An ODRL term without its namespace: `odrl:use`, its IRI and `use` are
 /// the same term.
-fn term(value: &str) -> &str {
+pub fn term(value: &str) -> &str {
     value
         .strip_prefix("odrl:")
         .or_else(|| value.strip_prefix("http://www.w3.org/ns/odrl/2/"))
@@ -158,7 +168,42 @@ fn same_items<T>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> bool {
 fn same_constraint(a: &Constraint, b: &Constraint) -> bool {
     term(&a.left_operand) == term(&b.left_operand)
         && term(&a.operator) == term(&b.operator)
-        && a.right_operand == b.right_operand
+        && same_operand(
+            &a.right_operand,
+            &b.right_operand,
+            ["isAnyOf", "isAllOf", "isNoneOf"].contains(&term(&a.operator)),
+        )
+}
+
+/// Whether `a` and `b` are one value, which connectors write in several ways
+/// once they have read it: JSON-LD has `["x"]`, `{"@value": "x"}` and `"x"` mean
+/// the same, and EDC sends `true` back as `"true"`. The order counts unless it
+/// `is_set`.
+fn same_operand(a: &Value, b: &Value, is_set: bool) -> bool {
+    match (bare(a), bare(b)) {
+        (Value::Array(a), Value::Array(b)) if is_set => {
+            same_items(a, b, |x, y| same_operand(x, y, false))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_operand(x, y, false))
+        }
+        (Value::Bool(flag), Value::String(text)) | (Value::String(text), Value::Bool(flag)) => {
+            *text == flag.to_string()
+        }
+        // `5` and `5.0`. Large integers are only equal if they are exactly.
+        (Value::Number(x), Value::Number(y)) if x.is_f64() != y.is_f64() => {
+            x.as_f64() == y.as_f64()
+        }
+        (a, b) => a == b,
+    }
+}
+
+fn bare(value: &Value) -> &Value {
+    match value {
+        Value::Array(items) if items.len() == 1 => bare(&items[0]),
+        Value::Object(fields) if fields.len() == 1 => fields.get("@value").map_or(value, bare),
+        _ => value,
+    }
 }
 
 fn same_rules(a: &[Rule], b: &[Rule]) -> bool {
@@ -286,6 +331,42 @@ mod tests {
         stricter.obligation.clear();
         stricter.target = "other".to_string();
         assert!(mismatch(&asked, &stricter).is_some());
+    }
+
+    #[test]
+    fn an_operand_is_the_same_however_it_is_written() {
+        let same = |operator: &str, a: &Value, b: &Value| {
+            let with = |right: &Value| {
+                let constraint =
+                    json!({"leftOperand": "x", "operator": operator, "rightOperand": right});
+                offer(json!([{"action": "use", "constraint": [constraint]}]))
+            };
+            same_terms(&with(a), &with(b))
+        };
+        for (a, b) in [
+            (json!(["a"]), json!("a")),
+            (json!({"@value": "a"}), json!("a")),
+            (json!([{"@value": "a"}, "b"]), json!(["a", "b"])),
+            (json!(5.0), json!(5)),
+            (json!(true), json!("true")),
+        ] {
+            assert!(same("isAnyOf", &a, &b) && same("eq", &b, &a), "{a}, {b}");
+        }
+        let (one, other) = (json!(["a", "b"]), json!(["b", "a"]));
+        assert!(same("odrl:isAnyOf", &one, &other));
+        assert!(!same("eq", &one, &other));
+        for (a, b) in [
+            (json!(["a", "b"]), json!("a")),
+            (json!(["a", "a"]), json!(["a", "b"])),
+            (json!([]), json!("a")),
+            (json!(5), json!("5")),
+            (json!(5.5), json!(5)),
+            (json!(9007199254740993_u64), json!(9007199254740992_u64)),
+            (json!({"@value": "a", "@type": "t"}), json!("a")),
+            (json!(false), json!("true")),
+        ] {
+            assert!(!same("isAnyOf", &a, &b) && !same("eq", &b, &a), "{a}, {b}");
+        }
     }
 
     #[test]

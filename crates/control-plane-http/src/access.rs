@@ -6,29 +6,9 @@
 //! Everything but "allow" hides the dataset. The policy is not the offer,
 //! and is never published. Without the feature, everyone sees everything.
 
-use control_plane_dcp::VerifiedCredential;
 use control_plane_graph::{ControlPlaneGraph, GraphError};
 
-/// Who asks for a dataset: what DCP verified, or nothing with DCP off.
-#[derive(Debug, Clone, Default)]
-#[cfg_attr(not(feature = "catalog-access-policy"), allow(dead_code))]
-pub struct Caller {
-    did: Option<String>,
-    /// The issuer and the types of each of its credentials.
-    credentials: Vec<(String, Vec<String>)>,
-}
-
-impl Caller {
-    pub fn new(did: String, credentials: Vec<VerifiedCredential>) -> Self {
-        Self {
-            did: Some(did),
-            credentials: credentials
-                .into_iter()
-                .map(|c| (c.issuer, c.types))
-                .collect(),
-        }
-    }
-}
+pub use crate::conditions::Caller;
 
 #[cfg(not(feature = "catalog-access-policy"))]
 pub fn sees(_: &ControlPlaneGraph, _: &Caller, _: &str) -> Result<bool, GraphError> {
@@ -77,16 +57,16 @@ pub use policy::{from_json, sees, to_json, warn_of_unmet};
 
 #[cfg(feature = "catalog-access-policy")]
 mod policy {
-    use chrono::{DateTime, SecondsFormat, Utc};
-    use control_plane_core::common::{Constraint, Offer, Rule};
+    use chrono::{DateTime, Utc};
+    use control_plane_core::common::{Offer, Rule};
     use odrl_engine::wire::{WireActionDecl, WireNodeRef};
     use odrl_engine::{
-        Behaviour, ClaimValue, Claims, DutyMode, Operator, Request, RequestConfig, WireDecision,
-        WirePolicy, evaluate_request,
+        Behaviour, DutyMode, Request, RequestConfig, WireDecision, WirePolicy, evaluate_request,
     };
     use serde_json::{Value, json};
 
     use super::{Caller, ControlPlaneGraph, GraphError};
+    use crate::conditions::{CREDENTIAL, CREDENTIAL_TYPE, claims, constraint};
     use crate::negotiation::invalid_offer;
 
     /// The profile a policy is written in: its operands and its actions.
@@ -94,15 +74,6 @@ mod policy {
     /// To be shown a dataset. Not `read` or `use`, which are rights to its
     /// data: an access policy taken for an offer must grant nothing.
     const ACTION: &str = "access";
-    /// The caller's DID.
-    const PARTICIPANT: &str = "participant";
-    /// The types of its credentials, and their issuers.
-    const CREDENTIAL_TYPE: &str = "credentialType";
-    const CREDENTIAL_ISSUER: &str = "credentialIssuer";
-    /// Each credential as `<type>@<issuer>`: tested apart, a type and an
-    /// issuer may come from two credentials.
-    const CREDENTIAL: &str = "credential";
-    const DATE_TIME: &str = "dateTime";
 
     /// Whether `caller` sees `dataset`: not if there is none, or no policy,
     /// or one that can't be read or applied.
@@ -162,7 +133,7 @@ mod policy {
                 agreement_assignee_claim: None,
             },
             policies: vec![to_engine(policy)?],
-            claims: claims(did, caller, now),
+            claims: claims(caller, now),
             asset_collections: vec![],
             party_collections: vec![],
             context: None,
@@ -173,42 +144,6 @@ mod policy {
             WireDecision::Deny => Ok(false),
             WireDecision::Error => Err(answer.reason),
         }
-    }
-
-    /// Every operand of the profile, always: the engine takes a test on one
-    /// it isn't given as not met, which would undo a prohibition.
-    fn claims(did: &str, caller: &Caller, now: DateTime<Utc>) -> Claims {
-        let credentials = || {
-            let all = caller.credentials.iter();
-            all.flat_map(|(issuer, types)| types.iter().map(move |ty| (issuer, ty)))
-        };
-        let issuers = caller.credentials.iter().map(|(issuer, _)| issuer.clone());
-        [
-            (PARTICIPANT, ClaimValue::from(did)),
-            (
-                CREDENTIAL_TYPE,
-                credentials()
-                    .map(|(_, ty)| ty.clone())
-                    .collect::<Vec<_>>()
-                    .into(),
-            ),
-            (CREDENTIAL_ISSUER, issuers.collect::<Vec<_>>().into()),
-            (
-                CREDENTIAL,
-                credentials()
-                    .map(|(issuer, ty)| format!("{ty}@{issuer}"))
-                    .collect::<Vec<_>>()
-                    .into(),
-            ),
-            (DATE_TIME, utc(now).into()),
-        ]
-        .into_iter()
-        .map(|(operand, value)| (operand.to_string(), value))
-        .collect()
-    }
-
-    fn utc(date: DateTime<Utc>) -> String {
-        date.to_rfc3339_opts(SecondsFormat::Secs, true)
     }
 
     /// `policy` for the engine, or why it can't be applied as written.
@@ -245,81 +180,11 @@ mod policy {
                 rule.action
             ));
         }
-        // A caller chooses which credentials it shows, so lacking one proves
-        // nothing: no rule may be to the advantage of who lacks it.
-        for c in &rule.constraint {
-            let on_credentials =
-                [CREDENTIAL, CREDENTIAL_TYPE, CREDENTIAL_ISSUER].contains(&c.left_operand.as_str());
-            let negative = ["neq", "isNoneOf"].contains(&c.operator.as_str());
-            if on_credentials && negative == permits {
-                return Err(format!(
-                    "{} {}: a caller may leave a credential out, so {}",
-                    c.left_operand,
-                    c.operator,
-                    if permits {
-                        "a permission can't ask that it has none (neq, isNoneOf)"
-                    } else {
-                        "a prohibition can only be on not having it (neq, isNoneOf)"
-                    }
-                ));
-            }
-        }
-        let constraints = rule.constraint.iter().map(constraint);
+        let constraints = rule.constraint.iter().map(|c| constraint(c, permits));
         Ok(odrl_engine::Rule::new(
             &rule.action,
             constraints.collect::<Result<_, _>>()?,
         ))
-    }
-
-    fn constraint(c: &Constraint) -> Result<odrl_engine::Constraint, String> {
-        let (operand, right) = (c.left_operand.as_str(), &c.right_operand);
-        let refuse = |why: &str| Err(format!("{operand} {} {right}: {why}", c.operator));
-        let (operator, right) = match operand {
-            DATE_TIME => {
-                let operator = match c.operator.as_str() {
-                    "lt" => Operator::Lt,
-                    "lteq" => Operator::Lteq,
-                    "gt" => Operator::Gt,
-                    "gteq" => Operator::Gteq,
-                    _ => return refuse("a date is compared with lt, lteq, gt or gteq"),
-                };
-                match right.as_str().map(DateTime::parse_from_rfc3339) {
-                    Some(Ok(date)) => (operator, utc(date.to_utc())),
-                    _ => return refuse("not a date and time with its offset (RFC 3339)"),
-                }
-            }
-            PARTICIPANT | CREDENTIAL_TYPE | CREDENTIAL_ISSUER | CREDENTIAL => {
-                let (operator, list) = match c.operator.as_str() {
-                    "eq" => (Operator::Eq, false),
-                    "neq" => (Operator::Neq, false),
-                    "isAnyOf" => (Operator::IsAnyOf, true),
-                    "isAllOf" => (Operator::IsAllOf, true),
-                    "isNoneOf" => (Operator::IsNoneOf, true),
-                    _ => return refuse("use eq, neq, isAnyOf, isAllOf or isNoneOf"),
-                };
-                let values: Option<Vec<&str>> = match right {
-                    Value::Array(values) if list => values.iter().map(Value::as_str).collect(),
-                    single => single.as_str().map(|v| vec![v]),
-                };
-                match values {
-                    // The engine takes a list as text, separated by commas.
-                    Some(v) if !v.is_empty() && v.iter().all(|v| valid(v)) => {
-                        (operator, v.join(","))
-                    }
-                    _ => return refuse("not a text without commas, or a list of them"),
-                }
-            }
-            _ => {
-                return refuse(&format!(
-                    "no such operand; there are {PARTICIPANT}, {CREDENTIAL_TYPE}, {CREDENTIAL_ISSUER}, {CREDENTIAL} and {DATE_TIME}"
-                ));
-            }
-        };
-        Ok(odrl_engine::Constraint::new(operand, operator, right))
-    }
-
-    fn valid(value: &str) -> bool {
-        !value.is_empty() && !value.contains(',') && value.trim() == value
     }
 
     /// The policy `id` from the JSON it is written in. A term that isn't
