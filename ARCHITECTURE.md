@@ -126,9 +126,9 @@ verifier: see "DCP authentication" below.
 
 ### Stubbed
 
-- **Policy of an offer**: always-allow. The Provider agrees to every offer as sent,
-  with no ODRL constraint evaluation and no check that the offer matches
-  one in the catalog. Offers whose terms the model cannot hold (a rule's
+- **Answer to an offer**: yes or no. The Provider agrees to an offer that the
+  dataset publishes and whose conditions the caller meets (see "Which offers
+  the Provider agrees to"), and refuses any other. Offers whose terms the model cannot hold (a rule's
   `duty`, `remedy` or `consequence`, a policy `profile`, a constraint's
   `unit`, `rightOperandReference`, `dataType` or `status`) are refused
   with a 400 `ContractNegotiationError` rather than agreed without them,
@@ -357,6 +357,37 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   its tool (no credential defines them yet), and credentials beyond the required
   ones, which are never asked for.
 
+## Which offers the Provider agrees to
+
+**2026-12-26.** `offers.rs`; the README says what an operator needs to know.
+`ds-odrl-engine-rs` decides whether conditions are met, on the same operands as
+the access policies (`conditions.rs`, which is why the engine is no longer
+optional).
+
+- **The offer sent is compared with the published ones**, and only the
+  published terms can end in an agreement. Ids must be equal, rules may be in
+  another order, `odrl:` prefixes don't count.
+- **Every action the permissions name must be allowed**, since agreeing gives
+  them all. Actions are declared as included in `use` (`sell` and `give` in
+  `transfer`), so that a prohibition of `use` also forbids `read`.
+- **What can't be checked is refused**: an unknown operand, an operator or a
+  value that doesn't fit, any obligation, and conditions about the caller with
+  DCP off, where "not this participant" would be true of everyone. A published
+  offer refused for this is logged as a warning, since no one can have it.
+- **`OFFER_TERMS_CHECKED_LATER`** names the exceptions. In a permission, such a
+  constraint is taken as met and those beside it are still judged. A
+  prohibition with one is not applied at all here: it can't be said to apply
+  yet. Naming a term that is judged here stops the startup.
+- **A refusal is the answer to the request** (400), before anything is stored,
+  so there is no negotiation to terminate. The consumer is told which check
+  failed, not the claims it was judged on.
+- **A transfer request is judged again**, on the rules of its agreement: a date
+  may have passed, or a credential been lost.
+
+Known gaps: a transfer that is resumed is not judged again; negotiations that
+were already open when this version is first started are agreed to as before;
+only the credentials that `DCP_REQUIRED_SCOPES` asks for are known.
+
 ## The consumer role
 
 **2026-12-24.** Two sides meet in `consumer.rs`:
@@ -462,7 +493,8 @@ Known gaps:
   Protect the data planes' signaling endpoints on the network.
 - **One token for all data planes**: any of them can report on, or read the
   agreement of, another's flows.
-- **Policies are not evaluated** when a flow starts or while it runs.
+- **Policies are evaluated when the transfer is requested**, not when it is
+  resumed or while its flow runs.
 - An address sent after a resume is not sent again if the process stops
   before the consumer has it; the consumer can suspend and resume again.
 - `ds-sql-dps-rs` as of this writing registers in an older format (register
@@ -607,9 +639,8 @@ from a counterparty may carry at most `MAX_RULES_PER_OFFER` (64) rules,
 `MAX_OPERAND_BYTES` (4 KiB) `rightOperand`, or the request is a 400 and
 nothing is written; every route takes at most `MAX_BODY_BYTES` (256 KiB)
 of body (`crates/control-plane-http/tests/request_limits.rs`). A transfer's
-`agreementId` must name an agreement finalized here; still not checked:
-that an offer's `target` names a dataset this connector holds (the stub
-policy accepts any). Finalized negotiations hold the agreements transfers
+`agreementId` must name an agreement finalized here, and an offer's
+`target` a dataset this connector holds. Finalized negotiations hold the agreements transfers
 depend on, so eviction removes every other negotiation first; the record
 being written is never a candidate, so once every other negotiation is
 finalized a new one evicts the oldest finalized one rather than itself.
@@ -626,7 +657,7 @@ through the exact `cargo test` invocation that ships in this repo and
 gates CI), not written blind and not asserting a target that was never
 executed.
 
-- **Date:** 2026-12-24
+- **Date:** 2026-12-26
 - **TCK image:** `eclipsedataspacetck/dsp-tck-runtime:1.0.3`, the version
   EDC 1.0.0 uses.
 - **Scope run:** the TCK's whole `org.eclipse.dataspacetck.dsp.verification`
@@ -645,7 +676,7 @@ executed.
 |-------|------:|-------:|-------:|-------|
 | `MET` | 1 | 1 | 0 | Full pass, as expected — the metadata endpoint is fully implemented. |
 | `CAT` | 3 | 3 | 0 | Full pass. `CAT:01-01`/`CAT:01-02` needed `dsp.tck.properties`'s `CAT_01_01_DATASETID`/`CAT_01_02_DATASETID` overrides pointed at this bootstrap's one real seed dataset id (the TCK's own documented mechanism for this — see its README, "Catalog protocol"); `CAT:01-03` (not-found) passes with the TCK's own random default id. |
-| `CN` (provider) | 15 | 5 | 10 | `CN:01-04`, `CN:02-03` and `CN:03-01` follow the agree, verify, finalize path; `CN:02-02` passes because terminating an already terminated negotiation succeeds. `CN:02-01` passes only incidentally: the TCK consumer refuses the Agreement, so after its retries the provider terminates and sends a `ContractNegotiationTerminationMessage` — not a policy decision to terminate. The other 10 need the provider to counter-offer first or to terminate on its own by policy, which an always-agree provider never does. |
+| `CN` (provider) | 15 | 5 | 10 | `CN:01-04`, `CN:02-03` and `CN:03-01` follow the agree, verify, finalize path; `CN:02-02` passes because terminating an already terminated negotiation succeeds. `CN:02-01` passes only incidentally: the TCK consumer refuses the Agreement, so after its retries the provider terminates and sends a `ContractNegotiationTerminationMessage` — not a policy decision to terminate. The other 10 need the provider to counter-offer first, or to terminate on its own a negotiation about an offer it publishes, which this one never does. Every `CN` test asks for the seed dataset's offer, through the `CN_NN_NN_DATASETID` and `CN_NN_NN_OFFERID` of `dsp.tck.properties`. |
 | `CN_C` (consumer) | 16 | 16 | 0 | Full pass. |
 | `TP` (provider) | 15 | 3 | 12 | `TP:03-01`, `TP:03-02` (reactive negative scenarios) and `TP:02-05` (a reactive termination) pass; the rest require the provider to spontaneously push a `TransferStartMessage`, which this bootstrap never does. Every `TP` test sends `TP_NN_NN_AGREEMENTID` from `dsp.tck.properties`, an agreement `tests/dsp_tck.rs` stores as finalized before the run. |
 | `TP_C` (consumer) | 15 | 15 | 0 | Full pass. The TCK itself disables `TP_C:02-04`. |

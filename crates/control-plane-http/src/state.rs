@@ -21,7 +21,7 @@ use crate::flow::DataPlanes;
 /// dataset seeding (`CAT_NN_NN_DATASETID` etc.) is out of scope for this
 /// pass.
 pub const SEED_DATASET_ID: &str = "urn:uuid:control-plane-rs-seed-dataset";
-const SEED_OFFER_ID: &str = "urn:uuid:control-plane-rs-seed-offer";
+pub const SEED_OFFER_ID: &str = "urn:uuid:control-plane-rs-seed-offer";
 const SEED_SERVICE_ID: &str = "urn:uuid:control-plane-rs-dataspace";
 const SEED_CATALOG_ID: &str = "urn:uuid:control-plane-rs-catalog";
 const SEED_FORMAT: &str = "HttpData-PULL";

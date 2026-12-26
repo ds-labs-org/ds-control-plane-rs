@@ -22,6 +22,9 @@
 //! - the consumer's id as the `assignee` of an agreement. With DCP off this
 //!   control plane doesn't know it and writes the `consumerPid`, which EDC
 //!   refuses: **with DCP off, EDC can't negotiate with it as a consumer.**
+//!
+//! It also gives our dataset the id that EDC's connector acts on, which isn't
+//! an IRI, as the ids of our datasets are.
 
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -37,6 +40,7 @@ use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
 use control_plane_core::transfer::TransferState;
 use control_plane_graph::{ControlPlaneGraph, DataPlane};
 use control_plane_http::config::{Config, ManagementConfig, SignalingConfig};
+use control_plane_http::state::{SEED_DATASET_ID, SEED_OFFER_ID};
 use serde_json::{Value, json};
 
 const EDC_DEFAULT_PORT: u16 = 28380;
@@ -47,6 +51,8 @@ const EDC_DSP_PORT: u16 = 28382;
 const EDC_TRIGGER_PORT: u16 = 28387;
 /// What EDC is called.
 const EDC: &str = "participantContextId";
+/// The asset whose agreements EDC verifies on its own.
+const ASSET: &str = "ACNC0104";
 const FORMAT: &str = "HttpData-PULL";
 const TOKEN: &str = "token";
 /// Who EDC's test identity service takes every caller for, so what this
@@ -145,6 +151,11 @@ async fn proxy(target: String) -> String {
         let body = match serde_json::from_slice::<Value>(&body) {
             Ok(mut message) if message["@type"] == "ContractAgreementMessage" => {
                 message["agreement"]["assignee"] = EDC.into();
+                message["agreement"]["target"] = ASSET.into();
+                Bytes::from(message.to_string())
+            }
+            Ok(mut message) if message["offer"]["target"] == ASSET => {
+                message["offer"]["target"] = SEED_DATASET_ID.into();
                 Bytes::from(message.to_string())
             }
             _ => body,
@@ -364,17 +375,18 @@ async fn we_transfer_from_edc(edc: &Edc) {
     us.wait(&path, "TERMINATED").await;
 }
 
-/// `ACNC0104`: EDC verifies our agreement as soon as it has it.
+/// EDC asks for the offer we publish, and verifies our agreement as soon as it
+/// has it.
 async fn edc_negotiates_with_us(edc: &Edc) {
     let us = Connector::start(false).await;
     let request = json!({
         "@context": ["https://w3id.org/edc/connector/management/v2"],
         "@type": "ContractRequest",
-        "counterPartyAddress": us.dsp,
+        "counterPartyAddress": proxy(us.dsp.clone()).await,
         "protocol": "dataspace-protocol-http:2025-1",
         "policy": {
-            "@id": "offer-1", "@type": "Offer", "assigner": US,
-            "target": "ACNC0104", "permission": [{"action": "use"}]
+            "@id": SEED_OFFER_ID, "@type": "Offer", "assigner": US,
+            "target": ASSET, "permission": [{"action": "use"}]
         }
     });
     let path = "/api/management/v4/contractnegotiations";

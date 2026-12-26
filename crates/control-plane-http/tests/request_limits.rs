@@ -10,6 +10,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use control_plane_graph::ControlPlaneGraph;
 use control_plane_http::config::Config;
+use control_plane_http::offers::CheckedLater;
+use control_plane_http::state::SEED_DATASET_ID;
 use tower::ServiceExt;
 
 const DSP: &str = "/dsp/2025-1";
@@ -18,6 +20,7 @@ fn config(store: &std::path::Path) -> Config {
     Config {
         port: 0,
         store_path: Some(store.to_path_buf()),
+        checked_later: CheckedLater::parse("purpose").unwrap(),
         ..Config::default()
     }
 }
@@ -38,7 +41,7 @@ fn request(rules: serde_json::Value) -> String {
         "@type": "ContractRequestMessage",
         "consumerPid": "urn:uuid:consumer",
         "offer": {
-            "@id": "urn:uuid:offer",
+            "@id": "urn:uuid:control-plane-rs-seed-offer",
             "@type": "Offer",
             "target": "urn:uuid:control-plane-rs-seed-dataset",
             "permission": rules,
@@ -85,7 +88,11 @@ async fn oversized_offers_are_rejected_and_store_nothing() {
             StatusCode::PAYLOAD_TOO_LARGE
         );
 
-        // A normal request still goes through.
+        // A normal request, for what the dataset offers, still goes through.
+        let mut dataset = app.graph.dataset(SEED_DATASET_ID).unwrap().unwrap();
+        dataset.has_policy[0].permission =
+            serde_json::from_value(serde_json::json!([rule(2, "x")])).unwrap();
+        app.graph.put_dataset(&dataset).unwrap();
         let (status, pid) = {
             let request = Request::builder()
                 .method("POST")

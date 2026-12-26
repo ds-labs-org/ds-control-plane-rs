@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use control_plane_dcp::{DEFAULT_REQUIRED_SCOPE, DcpConfig, StsConfig};
 
+use crate::offers::CheckedLater;
+
 /// Runtime configuration for the control plane HTTP server.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -44,6 +46,9 @@ pub struct Config {
     /// The API the participant's own systems use this connector through as
     /// a consumer. `None`: it can't be asked to act as one.
     pub management: Option<ManagementConfig>,
+    /// The conditions of an offer that this participant's data planes check:
+    /// the control plane agrees to an offer that has them.
+    pub checked_later: CheckedLater,
 }
 
 /// The management API (see `management`).
@@ -100,12 +105,14 @@ impl Default for Config {
             dcp: None,
             signaling: None,
             management: None,
+            checked_later: CheckedLater::default(),
         }
     }
 }
 
 impl Config {
     /// Reads `PORT`, `AGENT_ID`, `BASE_URL`, `DSP_PATH`, `GRAPH_STORE_PATH`,
+    /// `OFFER_TERMS_CHECKED_LATER` ([`CheckedLater::parse`]),
     /// the `DCP_*` variables ([`dcp_from_lookup`]), the `SIGNALING_*` ones
     /// ([`signaling_from_lookup`]) and the `MANAGEMENT_*` ones
     /// ([`management_from_lookup`]) from the environment, falling back to [`Config::default`] for anything unset
@@ -127,6 +134,10 @@ impl Config {
             dcp: dcp_from_lookup(|name| std::env::var(name).ok())?,
             signaling: signaling_from_lookup(|name| std::env::var(name).ok())?,
             management: management_from_lookup(|name| std::env::var(name).ok())?,
+            checked_later: CheckedLater::parse(
+                &std::env::var("OFFER_TERMS_CHECKED_LATER").unwrap_or_default(),
+            )
+            .map_err(|e| anyhow::anyhow!("OFFER_TERMS_CHECKED_LATER: {e}"))?,
         })
     }
 

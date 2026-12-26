@@ -22,6 +22,7 @@ use control_plane_graph::{ControlPlaneGraph, GraphError};
 use crate::access::{self, Caller};
 use crate::auth::Participant;
 use crate::callback::CallbackError;
+use crate::offers::{self, CheckedLater, Refusal};
 use crate::state::AppState;
 
 /// The most rules (`permission`, `prohibition` and `obligation` together)
@@ -190,6 +191,8 @@ enum Refused {
     Forbidden,
     /// For a dataset the caller doesn't see (with its consumerPid).
     NoDataset(String),
+    /// With an offer this Provider doesn't agree to (with its consumerPid).
+    Offer(Refusal, String),
     /// Not a valid transition from the current state (with its consumerPid).
     Transition(NegotiationState, String),
 }
@@ -212,13 +215,39 @@ fn store_error(
         .into_response()
 }
 
-/// Whether `caller` may ask for `dataset`: one it sees.
-fn offerable(
+/// Whether this Provider agrees to `offer` with `caller`. `Err(None)`: there is
+/// no such dataset, or the caller doesn't see it.
+fn agreeable(
     graph: &ControlPlaneGraph,
     caller: &Caller,
     dataset: Option<&str>,
-) -> Result<bool, GraphError> {
-    access::sees(graph, caller, dataset.unwrap_or_default())
+    offer: &Offer,
+    later: &CheckedLater,
+) -> Result<Result<(), Option<Refusal>>, GraphError> {
+    let id = dataset.unwrap_or_default();
+    if !access::sees(graph, caller, id)? {
+        return Ok(Err(None));
+    }
+    let Some(dataset) = graph.dataset(id)? else {
+        return Ok(Err(None));
+    };
+    let judged = offers::judge(&dataset, offer, caller, later, chrono::Utc::now());
+    if let Err(refusal @ Refusal::Unsupported(_)) = &judged {
+        // Published by this participant, and no one can have it.
+        tracing::warn!(dataset = %id, offer = %offer.id, %refusal, "a published offer can't be agreed to");
+    }
+    Ok(judged.map_err(Some))
+}
+
+/// A 400 for an offer this Provider doesn't agree to: the negotiation ends
+/// there, or, for a counter-request, stays as it was.
+fn refused_offer(
+    provider_pid: &str,
+    consumer_pid: &str,
+    refusal: &Refusal,
+) -> axum::response::Response {
+    tracing::info!(%provider_pid, %consumer_pid, %refusal, "offer refused");
+    rejected_offer(provider_pid, consumer_pid, refusal.to_string())
 }
 
 /// A 404 for a dataset that doesn't exist or that the caller doesn't see: it
@@ -261,6 +290,9 @@ async fn transition(
         Ok(Some(Ok(()))) => StatusCode::OK.into_response(),
         Ok(Some(Err(Refused::Forbidden))) => forbidden(provider_pid),
         Ok(Some(Err(Refused::NoDataset(consumer_pid)))) => no_dataset(provider_pid, &consumer_pid),
+        Ok(Some(Err(Refused::Offer(refusal, consumer_pid)))) => {
+            refused_offer(provider_pid, &consumer_pid, &refusal)
+        }
         Ok(Some(Err(Refused::Transition(from, consumer_pid)))) => {
             bad_transition(provider_pid, &consumer_pid, from, to).into_response()
         }
@@ -304,10 +336,10 @@ pub async fn get_negotiation(
 }
 
 /// `POST {dsp}/negotiations/request` — initiates a new negotiation,
-/// `REQUESTED`. Always accepted: this bootstrap's stub policy never
-/// rejects an offer at this stage (see `../../../ARCHITECTURE.md`), unless
-/// it has no permission or prohibition, is past the size limits above, or
-/// carries terms the model cannot hold
+/// `REQUESTED`. Refused unless this Provider agrees to the offer
+/// ([`offers`]): one the dataset publishes, whose conditions the caller meets.
+/// Also refused if it has no permission or prohibition, is past the size limits
+/// above, or carries terms the model cannot hold
 /// ([`unrepresentable`]), or its `callbackAddress` cannot carry the DSP
 /// callback paths ([`crate::callback::check`]), or the caller doesn't see
 /// the dataset ([`access`]). With a `callbackAddress`, the
@@ -339,17 +371,26 @@ pub async fn initiate_negotiation(
     negotiation.callback_address = msg.callback_address;
     negotiation.participant_id = participant.0;
     let stored = negotiation.clone();
+    let later = state.config.checked_later.clone();
     let result = state
         .with_graph(move |g| {
-            if !offerable(g, &caller, stored.dataset_id.as_deref())? {
-                return Ok(false);
+            let offer = stored.offer.as_ref().expect("set above");
+            if let Err(refused) =
+                agreeable(g, &caller, stored.dataset_id.as_deref(), offer, &later)?
+            {
+                return Ok(Err(refused));
             }
-            g.put_negotiation(&stored).map(|()| true)
+            g.put_negotiation(&stored).map(Ok)
         })
         .await;
     match result {
-        Ok(false) => no_dataset(&negotiation.provider_pid, &negotiation.consumer_pid),
-        Ok(true) => {
+        Ok(Err(None)) => no_dataset(&negotiation.provider_pid, &negotiation.consumer_pid),
+        Ok(Err(Some(refusal))) => refused_offer(
+            &negotiation.provider_pid,
+            &negotiation.consumer_pid,
+            &refusal,
+        ),
+        Ok(Ok(())) => {
             if negotiation.callback_address.is_some() {
                 tokio::spawn(agree(
                     Arc::downgrade(&state),
@@ -387,21 +428,26 @@ pub async fn continue_negotiation(
         return rejected_offer(&provider_pid, &msg.consumer_pid, reason);
     }
     let pid = provider_pid.clone();
+    let later = state.config.checked_later.clone();
     let result = state
         .with_graph(move |g| {
             // Another dataset than the negotiation's must be seen too.
-            let target = msg.offer.target.as_deref();
-            let refused = target.is_some() && !offerable(g, &caller, target)?;
+            let current = g.negotiation(&pid)?.and_then(|n| n.dataset_id);
+            let target = msg.offer.target.as_deref().or(current.as_deref());
+            let judged = agreeable(g, &caller, target, &msg.offer, &later)?;
             g.update_negotiation(&pid, |n| {
                 if !participant.may_act_on(n.participant_id.as_deref()) {
                     return Err(Refused::Forbidden);
                 }
-                if refused {
+                if let Err(None) = &judged {
                     return Err(Refused::NoDataset(n.consumer_pid.clone()));
                 }
                 let from = n.state;
                 n.transition(NegotiationState::Requested)
                     .map_err(|_| Refused::Transition(from, n.consumer_pid.clone()))?;
+                if let Err(Some(refusal)) = judged {
+                    return Err(Refused::Offer(refusal, n.consumer_pid.clone()));
+                }
                 if msg.offer.target.is_some() {
                     n.dataset_id = msg.offer.target.clone();
                 }
@@ -414,6 +460,9 @@ pub async fn continue_negotiation(
         Ok(Some(Ok(()))) => StatusCode::OK.into_response(),
         Ok(Some(Err(Refused::Forbidden))) => forbidden(&provider_pid),
         Ok(Some(Err(Refused::NoDataset(consumer_pid)))) => no_dataset(&provider_pid, &consumer_pid),
+        Ok(Some(Err(Refused::Offer(refusal, consumer_pid)))) => {
+            refused_offer(&provider_pid, &consumer_pid, &refusal)
+        }
         Ok(Some(Err(Refused::Transition(from, consumer_pid)))) => bad_transition(
             &provider_pid,
             &consumer_pid,
@@ -469,8 +518,8 @@ pub async fn negotiation_event(
     response
 }
 
-/// The Provider agrees to the negotiation `provider_pid`'s current offer
-/// (the stub policy agrees to every offer): it stores the Agreement,
+/// The Provider agrees to the negotiation `provider_pid`'s current offer,
+/// which was judged when it came ([`offers`]): it stores the Agreement,
 /// moves to `AGREED`, then sends the `ContractAgreementMessage` to the
 /// Consumer's callback address. The negotiation is `AGREED` before the
 /// message leaves, so a Consumer that verifies at once finds it there. If
@@ -760,6 +809,9 @@ pub async fn verify_agreement(
         Ok(Some(Err(Some(Refused::NoDataset(consumer_pid))))) => {
             no_dataset(&provider_pid, &consumer_pid)
         }
+        Ok(Some(Err(Some(Refused::Offer(refusal, consumer_pid))))) => {
+            refused_offer(&provider_pid, &consumer_pid, &refusal)
+        }
         Ok(Some(Err(Some(Refused::Transition(from, consumer_pid))))) => bad_transition(
             &provider_pid,
             &consumer_pid,
@@ -845,6 +897,9 @@ pub async fn terminate_negotiation(
         Ok(Some(Err(Some(Refused::Forbidden)))) => forbidden(&provider_pid),
         Ok(Some(Err(Some(Refused::NoDataset(consumer_pid))))) => {
             no_dataset(&provider_pid, &consumer_pid)
+        }
+        Ok(Some(Err(Some(Refused::Offer(refusal, consumer_pid))))) => {
+            refused_offer(&provider_pid, &consumer_pid, &refusal)
         }
         Ok(Some(Err(Some(Refused::Transition(from, consumer_pid))))) => bad_transition(
             &provider_pid,

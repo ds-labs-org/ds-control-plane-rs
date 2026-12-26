@@ -10,9 +10,9 @@
 //! protocol; [`consumer_adapter`] stands behind it and plays this
 //! participant's own systems, through the real management API.
 //!
-//! In the Provider role this control plane has an always-allow stub policy:
-//! it agrees to every request and finalizes once verified, but never
-//! counter-offers and never starts a transfer without a data plane (see
+//! In the Provider role this control plane agrees to the offers it publishes
+//! (`dsp.tck.properties` has the TCK ask for one) and finalizes once
+//! verified, but never counter-offers and never starts a transfer without a data plane (see
 //! `../../../ARCHITECTURE.md`, "Scope"). So this test asserts the
 //! *exact* set of TCK test ids already known to fail for documented,
 //! out-of-scope or not-yet-implemented reasons ([`EXPECTED_FAILURES`]):
@@ -87,7 +87,7 @@ const MANAGEMENT_TOKEN: &str = "tck";
 /// (rather than "no failures") buys.
 const EXPECTED_FAILURES: &[&str] = &[
     // Contract negotiation, provider role (`CN`): this provider agrees to
-    // every request and finalizes once the consumer verifies (see
+    // the offer it publishes and finalizes once the consumer verifies (see
     // ../../../ARCHITECTURE.md, "Negotiation progression"), so the
     // scenarios built on that path pass (`CN:01-04`, `CN:02-02`,
     // `CN:02-03`, `CN:03-01`). `CN:02-01` passes too, though not by
@@ -95,8 +95,8 @@ const EXPECTED_FAILURES: &[&str] = &[
     // retries the provider terminates and sends a
     // `ContractNegotiationTerminationMessage`, which is what the scenario
     // expects. These remaining ones need the provider to send a
-    // counter-offer first or to terminate on its own by policy, which a
-    // provider that always agrees never does.
+    // counter-offer first, or to terminate on its own a negotiation about
+    // that offer, which this one never does.
     "CN:01-01", "CN:01-02", "CN:01-03", "CN:02-04", "CN:02-05", "CN:02-06", "CN:02-07", "CN:03-02",
     "CN:03-03", "CN:03-04",
     // Transfer process, provider role (`TP`): these scenarios need the
@@ -160,6 +160,7 @@ async fn dsp_tck_matches_the_documented_scope() {
             bind: ([127, 0, 0, 1], 0).into(),
             token: MANAGEMENT_TOKEN.to_string(),
         }),
+        ..Config::default()
     };
 
     let app = control_plane_http::build(config)

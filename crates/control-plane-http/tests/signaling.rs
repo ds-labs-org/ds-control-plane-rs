@@ -758,9 +758,16 @@ async fn a_restart_ends_the_flows_left_over() {
         consumer,
     } = s;
     drop(app);
-    let app = control_plane_http::build(config(Some(dir.path().join("store"))))
-        .await
-        .unwrap();
+    // A task that was reading the store may hold it a little longer.
+    let mut tries = 0;
+    let app = loop {
+        match control_plane_http::build(config(Some(dir.path().join("store")))).await {
+            Ok(app) => break app,
+            Err(e) if tries == 100 => panic!("the store is still held: {e:#}"),
+            Err(_) => tries += 1,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let s = Setup {
         app,
         plane,

@@ -949,6 +949,78 @@ async fn the_agreement_is_granted_to_the_authenticated_did_and_opens_a_transfer(
     assert_eq!(status, StatusCode::OK);
 }
 
+/// The offer's conditions are tested on what DCP verified.
+#[tokio::test]
+async fn an_offer_for_some_credentials_needs_one_of_them() {
+    let issuer = Issuer::start().await;
+    let cp = ControlPlane::start(&[&issuer]).await;
+    let member = Consumer::with_credential(&issuer, "MembershipCredential").await;
+    let mut dataset = cp
+        .graph
+        .dataset(control_plane_http::state::SEED_DATASET_ID)
+        .unwrap()
+        .unwrap();
+    let mut offering = |operand: &str, right: String| {
+        let permission = json!([{"action": "use", "constraint": [
+            {"leftOperand": operand, "operator": "isAnyOf", "rightOperand": right}
+        ]}]);
+        dataset.has_policy[0].permission = serde_json::from_value(permission.clone()).unwrap();
+        cp.graph.put_dataset(&dataset).unwrap();
+        let mut request = contract_request("urn:uuid:c1", Some(member.callback_address()));
+        request["offer"]["permission"] = permission;
+        request
+    };
+    let ask = |request: Value| cp.dsp(&member, "POST", "/negotiations/request", Some(request));
+
+    for (operand, right) in [
+        ("credential", format!("PartnerCredential@{}", issuer.did())),
+        ("participant", "did:web:someone-else".to_string()),
+    ] {
+        let (status, error) = ask(offering(operand, right)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert!(error.to_string().contains("not met"), "{error}");
+    }
+    for (operand, right) in [
+        ("participant", member.did().to_string()),
+        (
+            "credential",
+            format!("MembershipCredential@{}", issuer.did()),
+        ),
+    ] {
+        let (status, ack) = ask(offering(operand, right)).await;
+        assert_eq!(status, StatusCode::CREATED, "{ack}");
+    }
+}
+
+/// A credential that the agreement asks for and that the caller doesn't have,
+/// or no longer has, stops its transfers.
+#[tokio::test]
+async fn a_transfer_needs_the_credentials_its_agreement_asks_for() {
+    let issuer = Issuer::start().await;
+    let cp = ControlPlane::start(&[&issuer]).await;
+    let member = Consumer::with_credential(&issuer, MEMBERSHIP).await;
+    let (provider_pid, agreement) = finalized_agreement(&cp, &member).await;
+    for (ty, expected) in [
+        ("PartnerCredential", StatusCode::FORBIDDEN),
+        (MEMBERSHIP, StatusCode::CREATED),
+    ] {
+        let mut negotiation = cp.graph.negotiation(&provider_pid).unwrap().unwrap();
+        let right = format!("{ty}@{}", issuer.did());
+        negotiation.agreement.as_mut().unwrap().permission = serde_json::from_value(json!([
+            {"action": "use", "constraint": [
+                {"leftOperand": "credential", "operator": "eq", "rightOperand": right}
+            ]}
+        ]))
+        .unwrap();
+        cp.graph.put_negotiation(&negotiation).unwrap();
+        let request = transfer_request("urn:uuid:t1", agreement["@id"].as_str().unwrap());
+        let (status, body) = cp
+            .dsp(&member, "POST", "/transfers/request", Some(request))
+            .await;
+        assert_eq!(status, expected, "{ty}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn another_member_cannot_use_someone_elses_agreement_or_transfer() {
     let issuer = Issuer::start().await;

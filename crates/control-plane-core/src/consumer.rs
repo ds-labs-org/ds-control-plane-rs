@@ -132,9 +132,17 @@ pub fn mismatch(offer: &Offer, agreement: &Agreement) -> Option<String> {
     .map(|(what, _, _)| format!("the agreement's {what} are not those asked for"))
 }
 
+/// Whether two offers have the same rules, in any order. Neither their ids nor
+/// what they are about are compared.
+pub fn same_terms(a: &Offer, b: &Offer) -> bool {
+    same_rules(&a.permission, &b.permission)
+        && same_rules(&a.prohibition, &b.prohibition)
+        && same_rules(&a.obligation, &b.obligation)
+}
+
 /// An ODRL term without its namespace: `odrl:use`, its IRI and `use` are
 /// the same term.
-fn term(value: &str) -> &str {
+pub fn term(value: &str) -> &str {
     value
         .strip_prefix("odrl:")
         .or_else(|| value.strip_prefix("http://www.w3.org/ns/odrl/2/"))

@@ -65,8 +65,9 @@ a real, date-stamped Eclipse Dataspace TCK conformance snapshot.
   `catalog-access-policy`. On, a caller is shown, and may negotiate, only the
   datasets whose access policy admits it. Off (the default), everyone sees
   every dataset. See "Who sees a dataset" below.
-- **Policy of an offer**: an always-allow stub — the provider agrees to every
-  offer, with no ODRL constraint evaluation.
+- **Which offers it agrees to**: as a provider, only those its datasets
+  publish, with the same terms, and only if the caller meets their conditions.
+  See "Which offers it agrees to" below.
 - **Consumer role**: optional. A management API for this participant's own
   systems reads other participants' catalogs, negotiates with them and
   requests transfers. An agreement is verified only if it is what was asked
@@ -238,6 +239,34 @@ caller must have. Don't prohibit a credential type: its holder may not show it.
 
 A build without the feature refuses to start on a store that holds access
 policies.
+
+### Which offers it agrees to
+
+A contract request is accepted if:
+
+- its dataset exists (404 otherwise);
+- the dataset has an offer with the same `@id` and the same rules, in any order;
+- the caller meets the conditions, for every action the offer permits. A
+  prohibition wins over a permission.
+
+Anything else is a 400 that says which of these failed, and nothing is stored.
+There are no counter-offers. The conditions of an agreement are checked again
+when a transfer is requested (403 if they are no longer met).
+
+The conditions that can be checked are on `participant`, `credential`,
+`credentialType`, `credentialIssuer` and `dateTime`, with the operators in the
+table above, with or without the `odrl:` prefix. The first four need DCP.
+
+**An offer with any other condition, or with an obligation, is refused**, until
+you name the term in `OFFER_TERMS_CHECKED_LATER`, a list separated by commas:
+
+```sh
+OFFER_TERMS_CHECKED_LATER=purpose,delete
+```
+
+The offer is then accepted and the agreement keeps the condition. This control
+plane never checks it: name only what your data planes, or you, do check. The
+terms are constraints' `leftOperand`s and obligations' `action`s.
 
 ### Exchanges with EDC 1.0.0
 
