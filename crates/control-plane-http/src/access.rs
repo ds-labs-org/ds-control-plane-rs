@@ -400,11 +400,14 @@ mod policy {
                 json!([]),
             );
             assert_eq!(admitted(&none, &[]), Ok(false));
+            // To prohibit those without it is another way to ask for it.
             let without = policy(
+                json!([{"action": "access"}]),
                 json!([test("credentialType", "neq", json!("A"))]),
-                json!([]),
             );
-            assert_eq!(admitted(&without, &[]), Ok(true));
+            assert_eq!(admitted(&without, &[]), Ok(false));
+            let types: &[(&str, &[&str])] = &[("did:web:a", &["VerifiableCredential", "A"])];
+            assert_eq!(admitted(&without, types), Ok(true));
         }
 
         #[test]

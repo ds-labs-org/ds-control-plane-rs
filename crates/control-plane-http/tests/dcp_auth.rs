@@ -27,6 +27,8 @@ use serde_json::{Value, json};
 
 #[cfg(feature = "catalog-access-policy")]
 mod catalog_access;
+#[cfg(feature = "optional-credentials")]
+mod optional_credentials;
 
 const DSP: &str = "/dsp/2025-1";
 const MEMBERSHIP: &str = "MembershipCredential";
@@ -103,11 +105,16 @@ impl Issuer {
     /// A VC 2.0 credential of `ty` for `subject`, shaped like the identity
     /// hub's.
     fn issue(&self, subject: &str, ty: &str) -> String {
+        self.issue_types(subject, &[ty])
+    }
+
+    fn issue_types(&self, subject: &str, types: &[&str]) -> String {
         let now = now_secs();
+        let all_types = [&["VerifiableCredential"], types].concat();
         let payload = json!({
             "@context": [VC2],
             "id": format!("urn:uuid:{}", uuid::Uuid::new_v4()),
-            "type": ["VerifiableCredential", ty],
+            "type": all_types,
             "issuer": self.did(),
             // EDC refuses a credential without a date, or whose subject has no
             // claims.
@@ -137,6 +144,10 @@ struct Consumer {
     base: String,
     /// The JWT VCs its Credential Service holds.
     credentials: Arc<Mutex<Vec<String>>>,
+    /// The credential types its access tokens let a verifier read.
+    granted: Arc<Mutex<Vec<String>>>,
+    /// Sent with every presentation, whatever is asked.
+    other_presentations: Arc<Mutex<Vec<String>>>,
     /// Every presentation query that passed the token checks.
     queries: Arc<Mutex<Vec<Value>>>,
     /// Every callback: (path, Authorization header, body).
@@ -156,6 +167,8 @@ impl Consumer {
             key: DcpKeyPair::generate(did_on(host, addr, "consumer")),
             base: format!("http://{host}:{}", addr.port()),
             credentials: Arc::default(),
+            granted: Arc::new(Mutex::new(vec![MEMBERSHIP.to_string()])),
+            other_presentations: Arc::default(),
             queries: Arc::default(),
             callbacks: Arc::default(),
         };
@@ -190,12 +203,16 @@ impl Consumer {
     /// the verifier to present) in its `token` claim.
     fn claims(&self, audience: &str) -> Value {
         let now = now_secs();
+        let granted = self.granted.lock().unwrap().clone();
+        let scopes = granted
+            .iter()
+            .map(|ty| format!("org.eclipse.dspace.dcp.vc.type:{ty}:read"));
         let access_token = sign_jws(
             &json!({
                 "iss": self.did(),
                 "sub": audience,
                 "aud": self.did(),
-                "scope": format!("org.eclipse.dspace.dcp.vc.type:{MEMBERSHIP}:read"),
+                "scope": scopes.collect::<Vec<_>>().join(" "),
                 "iat": now,
                 "exp": now + 300,
                 "jti": uuid::Uuid::new_v4().to_string(),
@@ -294,7 +311,8 @@ async fn sts_token(
 /// resolved `iss` DID listed for capabilityInvocation, `iss` = `sub`, `aud`
 /// this holder, not expired, the nested access token ours and bound to
 /// the verifier), then answers with a VP of the credentials of the
-/// requested types, signed by the holder, `aud` the verifier.
+/// requested types, signed by the holder, `aud` the verifier. Those the access
+/// token doesn't grant are left out, without a word.
 async fn presentation_query(
     State(c): State<Consumer>,
     headers: HeaderMap,
@@ -344,6 +362,8 @@ async fn presentation_query(
     if query["type"] != "PresentationQueryMessage" {
         return (StatusCode::BAD_REQUEST, "type").into_response();
     }
+    let (_, _, access) = decode_jws_unverified(nested).unwrap();
+    let granted = access["scope"].as_str().unwrap_or_default().to_string();
     let requested: Vec<String> = query["scope"]
         .as_array()
         .into_iter()
@@ -351,6 +371,7 @@ async fn presentation_query(
         .filter_map(|s| s.as_str())
         .filter_map(|s| s.strip_prefix("org.eclipse.dspace.dcp.vc.type:"))
         .map(|s| s.split(':').next().unwrap().to_string())
+        .filter(|ty| granted.contains(&format!(":{ty}:")))
         .collect();
     c.queries.lock().unwrap().push(query.clone());
     let held = c.credentials.lock().unwrap().clone();
@@ -389,10 +410,12 @@ async fn presentation_query(
         &c.key.signing_key(),
         &c.key.own_key_id,
     );
+    let mut presentations = vec![vp];
+    presentations.extend(c.other_presentations.lock().unwrap().clone());
     Json(json!({
         "@context": ["https://w3id.org/dspace-dcp/v1.0/dcp.jsonld"],
         "type": "PresentationResponseMessage",
-        "presentation": [vp],
+        "presentation": presentations,
     }))
     .into_response()
 }

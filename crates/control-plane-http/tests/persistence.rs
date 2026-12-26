@@ -484,3 +484,17 @@ async fn a_store_with_access_policies_needs_the_feature_that_applies_them() {
     let error = started.err().expect("it starts").to_string();
     assert!(error.contains("catalog-access-policy"), "{error}");
 }
+
+/// A setting this build would ignore must not look as if it applied.
+#[cfg(not(feature = "optional-credentials"))]
+#[tokio::test]
+async fn a_build_without_optional_credentials_refuses_their_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path(), "http://before.example");
+    config.config_store_path = Some(dir.path().join("config"));
+    let error = match control_plane_http::build(config).await {
+        Ok(_) => panic!("started"),
+        Err(e) => e.to_string(),
+    };
+    assert!(error.contains("optional-credentials"), "{error}");
+}

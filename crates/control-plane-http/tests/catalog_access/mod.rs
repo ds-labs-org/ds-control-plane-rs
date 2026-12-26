@@ -4,12 +4,17 @@
 
 use super::*;
 
-const ORDERS: &str = "urn:uuid:orders";
+pub const ORDERS: &str = "urn:uuid:orders";
 const POLICY: &str = "urn:uuid:who-sees-orders";
 
 /// A control plane with the dataset [`ORDERS`], without an access policy.
 async fn with_orders(trusted: &[&Issuer]) -> ControlPlane {
+    with_orders_and(trusted, |_| {}).await
+}
+
+pub async fn with_orders_and(trusted: &[&Issuer], tweak: impl FnOnce(&mut Config)) -> ControlPlane {
     let cp = ControlPlane::start_with(trusted, |config| {
+        tweak(config);
         config.management = Some(ManagementConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             token: MANAGEMENT_TOKEN.to_string(),
@@ -39,11 +44,11 @@ pub fn show_seed_dataset(graph: &control_plane_graph::ControlPlaneGraph) {
 }
 
 /// The policy that lets a caller see a dataset if it meets `constraint`.
-fn allow_if(constraint: Value) -> Value {
+pub fn allow_if(constraint: Value) -> Value {
     json!({"@type": "Set", "permission": [{"action": "access", "constraint": constraint}]})
 }
 
-fn test(operand: &str, operator: &str, right: impl Into<Value>) -> Value {
+pub fn test(operand: &str, operator: &str, right: impl Into<Value>) -> Value {
     json!({"leftOperand": operand, "operator": operator, "rightOperand": right.into()})
 }
 
@@ -51,7 +56,7 @@ async fn write_policy(cp: &ControlPlane, policy: Value) -> (u16, Value) {
     manage(cp, "PUT", &format!("/access-policies/{POLICY}"), policy).await
 }
 
-async fn protect(cp: &ControlPlane, policy: Value) {
+pub async fn protect(cp: &ControlPlane, policy: Value) {
     let (status, body) = write_policy(cp, policy).await;
     assert_eq!(status, 200, "{body}");
     let link = format!("/datasets/{ORDERS}/access-policy");
@@ -61,7 +66,7 @@ async fn protect(cp: &ControlPlane, policy: Value) {
 
 /// Whether `caller` sees [`ORDERS`], which the catalog, the request by id and
 /// the negotiation must agree on.
-async fn sees(cp: &ControlPlane, caller: &Consumer) -> bool {
+pub async fn sees(cp: &ControlPlane, caller: &Consumer) -> bool {
     let (status, catalog) = cp
         .dsp(caller, "POST", "/catalog/request", Some(catalog_request()))
         .await;
@@ -335,6 +340,34 @@ async fn a_policy_that_cannot_be_applied_as_written_is_refused() {
         ("a key that means nothing", with("permissions", json!([]))),
         ("no permission", json!({"@type": "Set", "permission": []})),
         ("not a policy", json!("read")),
+        // The caller may leave a credential out.
+        (
+            "having no credential of a type",
+            allow_if(json!([test("credentialType", "neq", "X")])),
+        ),
+        (
+            "nor of several",
+            allow_if(json!([test(
+                "credential",
+                "isNoneOf",
+                json!(["X@did:web:i"])
+            )])),
+        ),
+        (
+            "having one, prohibited",
+            with(
+                "prohibition",
+                json!([{"action": "access", "constraint": [test("credentialType", "eq", "X")]}]),
+            ),
+        ),
+        (
+            "an issuer, prohibited",
+            with(
+                "prohibition",
+                json!([{"action": "access", "constraint": [
+                    test("credentialIssuer", "isAnyOf", json!(["did:web:i"]))]}]),
+            ),
+        ),
     ];
     for (why, policy) in refused {
         let (status, body) = write_policy(&cp, policy).await;

@@ -1,0 +1,261 @@
+//! Credentials a caller may do without (feature `optional-credentials`): they
+//! are asked for where an access policy is applied, and one that is missing or
+//! no good only means that no policy is met by it.
+
+use super::catalog_access::{ORDERS, allow_if, protect, sees, test, with_orders_and};
+use super::*;
+
+const AUDITOR: &str = "AuditorCredential";
+
+/// A control plane that shows [`ORDERS`] to auditors, and asks for that
+/// credential.
+async fn for_auditors(trusted: &[&Issuer], store: &std::path::Path) -> ControlPlane {
+    let cp = with_orders_and(trusted, |c| c.config_store_path = Some(store.to_path_buf())).await;
+    protect(
+        &cp,
+        allow_if(json!([test("credentialType", "eq", AUDITOR)])),
+    )
+    .await;
+    ask_for(&cp, json!([AUDITOR])).await;
+    cp
+}
+
+async fn put(cp: &ControlPlane, types: Value) -> (u16, Value) {
+    let body = json!({"credentialTypes": types});
+    manage(cp, "PUT", "/optional-credentials", body).await
+}
+
+async fn ask_for(cp: &ControlPlane, types: Value) {
+    let (status, body) = put(cp, types.clone()).await;
+    assert_eq!(
+        (status, body),
+        (200, json!({"credentialTypes": types.clone()}))
+    );
+}
+
+/// A member that also holds, and grants, an [`AUDITOR`] credential of `issuer`.
+async fn auditor(member_of: &Issuer, issuer: &Issuer) -> Consumer {
+    let auditor = Consumer::with_credential(member_of, MEMBERSHIP).await;
+    let vc = issuer.issue(auditor.did(), AUDITOR);
+    auditor.credentials.lock().unwrap().push(vc);
+    auditor.granted.lock().unwrap().push(AUDITOR.to_string());
+    auditor
+}
+
+#[tokio::test]
+async fn only_who_shows_the_credential_sees_the_dataset_and_no_one_is_turned_away() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer, &chamber], dir.path()).await;
+
+    let auditor = auditor(&issuer, &chamber).await;
+    assert!(sees(&cp, &auditor).await);
+    // `sees` checks that the catalog answers.
+    let member = Consumer::with_credential(&issuer, MEMBERSHIP).await;
+    assert!(!sees(&cp, &member).await);
+    // Held, but its token doesn't let this connector read it.
+    auditor.granted.lock().unwrap().pop();
+    assert!(!sees(&cp, &auditor).await);
+
+    // Changed without a restart.
+    auditor.granted.lock().unwrap().push(AUDITOR.to_string());
+    ask_for(&cp, json!([])).await;
+    assert!(!sees(&cp, &auditor).await);
+}
+
+#[tokio::test]
+async fn one_that_is_no_good_counts_as_missing() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let unknown = Issuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer, &chamber], dir.path()).await;
+
+    assert!(!sees(&cp, &auditor(&issuer, &unknown).await).await);
+    let revoked = auditor(&issuer, &chamber).await;
+    assert!(sees(&cp, &revoked).await);
+    chamber.revoked.lock().unwrap()[1] = 0b0100_0000;
+    assert!(!sees(&cp, &revoked).await);
+
+    // A presentation this build can't read comes from asking for more.
+    let now = now_secs();
+    let strange = json!({"iss": revoked.did(), "aud": cp.did, "iat": now, "exp": now + 300});
+    let strange = revoked.sign(&strange);
+    revoked.other_presentations.lock().unwrap().push(strange);
+    assert!(!sees(&cp, &revoked).await);
+}
+
+#[tokio::test]
+async fn a_required_one_that_is_no_good_is_still_refused() {
+    let (issuer, chamber) = (Issuer::start().await, Issuer::start().await);
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer, &chamber], dir.path()).await;
+    let auditor = auditor(&issuer, &chamber).await;
+    issuer.revoked.lock().unwrap()[1] = 0b0100_0000;
+    let request = Some(catalog_request());
+    let (status, _) = cp.dsp(&auditor, "POST", "/catalog/request", request).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Nor does an optional type make up for a required one: one credential
+    // of both types is held to the stricter rule.
+    let caller = Consumer::start().await;
+    let vc = chamber.issue_types(caller.did(), &[MEMBERSHIP, AUDITOR]);
+    caller.credentials.lock().unwrap().push(vc);
+    chamber.revoked.lock().unwrap()[1] = 0b0100_0000;
+    let request = Some(catalog_request());
+    let (status, _) = cp.dsp(&caller, "POST", "/catalog/request", request).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// Nothing is asked that isn't used.
+#[tokio::test]
+async fn it_is_asked_for_only_where_an_access_policy_applies() {
+    let issuer = Issuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cp = for_auditors(&[&issuer], dir.path()).await;
+    let member = Consumer::with_credential(&issuer, MEMBERSHIP).await;
+    let get = "GET";
+    for (method, path, body, expected) in [
+        ("POST", "/catalog/request", Some(catalog_request()), true),
+        (get, &*format!("/catalog/datasets/{ORDERS}"), None, true),
+        (
+            "POST",
+            "/negotiations/request",
+            Some(contract_request("urn:uuid:c1", None)),
+            true,
+        ),
+        (
+            "POST",
+            "/negotiations/urn:uuid:p1/request",
+            Some(contract_request("urn:uuid:c1", None)),
+            true,
+        ),
+        (get, "/negotiations/urn:uuid:p1", None, false),
+        (
+            "POST",
+            "/transfers/request",
+            Some(transfer_request("urn:uuid:c1", "urn:uuid:a1")),
+            false,
+        ),
+        (get, "/transfers/urn:uuid:p1", None, false),
+    ] {
+        member.queries.lock().unwrap().clear();
+        cp.dsp(&member, method, path, body).await;
+        let queries = member.queries.lock().unwrap().clone();
+        assert_eq!(queries.len(), 1, "{path}");
+        let asked = queries[0]["scope"].to_string().contains(AUDITOR);
+        assert_eq!(asked, expected, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn the_setting_is_checked_and_kept() {
+    let issuer = Issuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().to_path_buf();
+    let cp = for_auditors(&[&issuer], &store).await;
+    for wrong in [
+        json!([MEMBERSHIP]),
+        json!(["VerifiableCredential"]),
+        json!([""]),
+        json!(["a:b"]),
+        json!(["a b"]),
+    ] {
+        let (status, body) = put(&cp, wrong.clone()).await;
+        assert_eq!(status, 400, "{wrong}: {body}");
+    }
+    let path = "/optional-credentials";
+    let (status, _) = manage(&cp, "PUT", path, json!({"types": []})).await;
+    assert!((400..500).contains(&status), "{status}");
+    ask_for(&cp, json!([AUDITOR, "BankCredential"])).await;
+    ask_for(&cp, json!(["BankCredential", "InsurerCredential"])).await;
+    let kept = json!({"credentialTypes": ["BankCredential", "InsurerCredential"]});
+    assert_eq!(
+        manage(&cp, "GET", path, json!({})).await,
+        (200, kept.clone())
+    );
+
+    // As a restart would find it.
+    let copy = dir.path().join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    copy_dir(&store.join("store"), &copy.join("store"));
+    let restarted = with_orders_and(&[&issuer], |c| c.config_store_path = Some(copy.clone())).await;
+    assert_eq!(
+        manage(&restarted, "GET", path, json!({})).await,
+        (200, kept)
+    );
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy_dir(&entry.path(), &to),
+            false => drop(std::fs::copy(entry.path(), to).unwrap()),
+        }
+    }
+}
+
+/// One that would be required and optional is a mistake: refuse to start.
+#[tokio::test]
+async fn a_stored_setting_that_became_required_stops_the_start() {
+    let issuer = Issuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Consumer::start().await;
+    let config = |scopes: &[&str]| {
+        let mut dcp = dcp_config(&hub, &[&issuer]);
+        let scope = |ty: &&str| format!("org.eclipse.dspace.dcp.vc.type:{ty}:read");
+        dcp.required_scopes = scopes.iter().map(scope).collect();
+        Config {
+            port: 0,
+            dcp: Some(dcp),
+            config_store_path: Some(dir.path().to_path_buf()),
+            management: Some(ManagementConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                token: MANAGEMENT_TOKEN.to_string(),
+            }),
+            ..Config::default()
+        }
+    };
+    let app = control_plane_http::build(config(&[MEMBERSHIP])).await;
+    let (listener, router) = app.unwrap().management.unwrap();
+    let url = format!(
+        "http://{}/management/v1/optional-credentials",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let put = reqwest::Client::new()
+        .put(url)
+        .bearer_auth(MANAGEMENT_TOKEN)
+        .json(&json!({"credentialTypes": [AUDITOR]}));
+    assert_eq!(put.send().await.unwrap().status(), 200);
+    server.abort();
+    let _ = server.await;
+
+    let mut refused = String::new();
+    // The connection just served may hold the store a moment longer.
+    for _ in 0..50 {
+        refused = match control_plane_http::build(config(&[MEMBERSHIP, AUDITOR])).await {
+            Ok(_) => panic!("started"),
+            Err(e) => format!("{e:#}"),
+        };
+        if refused.contains(AUDITOR) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{refused}");
+}
+
+#[tokio::test]
+async fn without_a_store_there_is_nowhere_to_keep_it() {
+    let issuer = Issuer::start().await;
+    let cp = with_orders_and(&[&issuer], |_| {}).await;
+    let (status, body) = put(&cp, json!([AUDITOR])).await;
+    assert_eq!(status, 409);
+    assert!(body.to_string().contains("CONFIG_STORE_PATH"), "{body}");
+    let none = json!({"credentialTypes": []});
+    let path = "/optional-credentials";
+    assert_eq!(manage(&cp, "GET", path, json!({})).await, (200, none));
+}

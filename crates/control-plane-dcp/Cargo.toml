@@ -12,6 +12,8 @@ default = ["vc11"]
 # Legacy: credentials and presentations of VC Data Model 1.1 (DCP's
 # `vc11-sl2021/jwt` profile). VC Data Model 2.0 is always supported.
 vc11 = []
+# Ask a counterparty for credentials it may do without.
+optional-credentials = []
 
 [dependencies]
 base64 = { workspace = true }
