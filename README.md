@@ -125,7 +125,9 @@ Configuration is via environment variables (`crates/control-plane-http/src/confi
 `PORT` (default `8080`), `AGENT_ID`, `BASE_URL`, `DSP_PATH` (default
 `/dsp/2025-1`), and `GRAPH_STORE_PATH`: a directory for the on-disk RDF
 store, so the catalog and every negotiation and transfer process survive a
-restart. Unset, everything is kept in memory.
+restart. Unset, everything is kept in memory. The directory must be
+missing, empty, or already this store; any other is refused, so with a
+volume mounted there (ext4 has a `lost+found`), use a subdirectory of it.
 
 Releases before the move to [oxnative](https://github.com/ds-labs-org/oxnative)
 wrote that directory with RocksDB. Such a directory is refused, and left as it

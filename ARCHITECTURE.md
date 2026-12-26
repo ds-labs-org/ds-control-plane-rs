@@ -552,11 +552,17 @@ the catalog, negotiations and transfer processes survive a restart
 (`crates/control-plane-http/tests/persistence.rs` drives the real router,
 restarts on the same directory and reads everything back, including
 negotiations a restart caught in flight, which are resumed). Unset, the
-store is in memory as before. The storage is
+store is in memory as before. An acknowledged change survives the process
+being killed, but not every write is fsynced (nor was it with RocksDB): a
+power loss or OS crash can lose the last ones, and the store then opens on
+an earlier, whole state. The storage is
 [oxnative](https://github.com/ds-labs-org/oxnative), in pure Rust, on by
 default through `control-plane-graph`'s own `oxnative` feature. Only the
 contreforts-ai fork of Oxigraph has it: the workspace's `[patch.crates-io]`
-puts that fork in place of the released crates. Only one process can hold a store directory open:
+puts that fork in place of the released crates. Cargo applies that section
+only from the root workspace, so a project depending on
+`control-plane-graph` with its default features must copy the four patch
+lines of this repository's `Cargo.toml`. Only one process can hold a store directory open:
 while the server runs, a separate process cannot open `GRAPH_STORE_PATH`
 (and an in-memory store cannot be shared at all). Connector writes to a
 running server therefore go through the server's own handle, `App::graph`
@@ -632,7 +638,9 @@ cargo install --git https://github.com/contreforts-ai/oxigraph \
 oxnative-cli/bin/oxigraph load --location new-store --file store.nq
 ```
 
-The first tool reads RocksDB, the second writes oxnative.
+The first tool reads RocksDB, the second writes oxnative. That
+`cargo install` also compiles RocksDB, so it needs a C++ toolchain and
+libclang; the server itself does not.
 
 ## TCK conformance snapshot
 
