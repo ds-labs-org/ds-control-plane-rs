@@ -725,7 +725,7 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" ghcr.io/oxigraph/oxigraph:0.
   dump --location /w/old-store --file /w/store.nq
 
 cargo install --git https://github.com/contreforts-ai/oxigraph \
-  --rev 232087d6713dbdeec27c70464b871d38fc05f155 oxigraph-cli \
+  --rev b2075887846d968414509adb7ca69338c717285b oxigraph-cli \
   --features oxigraph/oxnative --root oxnative-cli
 oxnative-cli/bin/oxigraph load --location new-store --file store.nq
 ```
