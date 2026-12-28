@@ -1118,7 +1118,6 @@ async fn a_restart_picks_up_what_was_left() {
         let graph = ControlPlaneGraph::open(dir.path()).unwrap();
         graph.put_consumer_negotiation(&agreed).unwrap();
         graph.put_consumer_negotiation(&asked).unwrap();
-        graph.flush().unwrap();
     }
     let consumer = Connector::run("consumer", Some(dir.path().to_path_buf()), false).await;
     provider.wait_for("/agreement/verification").await;

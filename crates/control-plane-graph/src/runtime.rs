@@ -16,10 +16,10 @@
 //! are in [`crate::consumer`], under types of their own.
 
 use chrono::{DateTime, Utc};
+use contreforts_oxdb::model::{NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef};
 use control_plane_core::common::Agreement;
 use control_plane_core::negotiation::{ContractNegotiation, NegotiationState};
 use control_plane_core::transfer::{DataFlow, FlowProgress, TransferProcess, TransferState};
-use oxigraph::model::{NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -98,7 +98,7 @@ pub(crate) fn named(nodes: Vec<NamedOrBlankNode>) -> Vec<NamedNode> {
 
 fn write_negotiation(
     n: &ContractNegotiation,
-) -> Result<(NamedNode, Vec<oxigraph::model::Quad>), GraphError> {
+) -> Result<(NamedNode, Vec<contreforts_oxdb::model::Quad>), GraphError> {
     let node = NamedNode::new(&n.provider_pid)?;
     let mut w = Writer::new(&runtime_graph());
     w.add_type(node.clone(), dspace("ContractNegotiation"));
@@ -205,7 +205,7 @@ pub(crate) fn read_flow(
 
 fn write_transfer(
     t: &TransferProcess,
-) -> Result<(NamedNode, Vec<oxigraph::model::Quad>), GraphError> {
+) -> Result<(NamedNode, Vec<contreforts_oxdb::model::Quad>), GraphError> {
     let node = NamedNode::new(&t.provider_pid)?;
     let mut w = Writer::new(&runtime_graph());
     w.add_type(node.clone(), dspace("TransferProcess"));

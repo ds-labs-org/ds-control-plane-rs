@@ -137,9 +137,9 @@ fn replacing_a_dataset_leaves_no_stale_triples() {
     graph.put_settings(&s).unwrap();
     let ds = dataset("urn:uuid:dataset-a", &s);
     graph.put_dataset(&ds).unwrap();
-    let size = graph.store.len().unwrap();
+    let size = graph.store.len();
     graph.put_dataset(&ds).unwrap();
-    assert_eq!(graph.store.len().unwrap(), size);
+    assert_eq!(graph.store.len(), size);
 
     assert!(graph.remove_dataset("urn:uuid:dataset-a").unwrap());
     assert!(graph.datasets().unwrap().is_empty());
@@ -224,8 +224,8 @@ fn negotiation_round_trips_with_offer_and_agreement() {
 fn state_is_stored_as_the_dsp_state_iri() {
     let graph = ControlPlaneGraph::open_in_memory().unwrap();
     graph.put_negotiation(&negotiation()).unwrap();
-    let state =
-        oxigraph::model::NamedNode::new("https://w3id.org/dspace/2025/1/REQUESTED").unwrap();
+    let state = contreforts_oxdb::model::NamedNode::new("https://w3id.org/dspace/2025/1/REQUESTED")
+        .unwrap();
     let hits = graph
         .store
         .quads_for_pattern(None, None, Some(state.as_ref().into()), None)
@@ -326,13 +326,13 @@ fn negotiations_past_the_cap_evict_the_least_recently_modified() {
     assert!(graph.negotiation("urn:uuid:n2").unwrap().is_some());
     assert!(graph.negotiation("urn:uuid:newest").unwrap().is_some());
     // The evicted records' offer and agreement blank nodes went with them.
-    let quads = graph.store.len().unwrap();
+    let quads = graph.store.len();
     let per_record = {
         let one = ControlPlaneGraph::open_in_memory().unwrap();
         one.put_negotiation(&negotiation()).unwrap();
-        one.store.len().unwrap()
+        one.store.len()
     };
-    assert_eq!(quads, per_record * MAX_NEGOTIATIONS);
+    assert_eq!(quads, per_record * MAX_NEGOTIATIONS as u64);
 }
 
 #[test]
@@ -359,22 +359,36 @@ fn transfers_past_the_cap_evict_the_least_recently_modified() {
     );
 }
 
-/// A release before oxnative left it there: started as if it were new, the
-/// connector would look as if it had lost its catalog and agreements.
-#[cfg(feature = "oxnative")]
+/// Started as if it were new, the connector would look as if it had lost its
+/// catalog and agreements.
 #[test]
-fn a_rocksdb_store_is_refused_and_left_as_it_is() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("CURRENT"), "MANIFEST-000004\n").unwrap();
-    let error = ControlPlaneGraph::open(dir.path()).err().unwrap();
-    assert!(error.to_string().contains("RocksDB"), "{error}");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+fn what_is_not_a_store_is_refused_and_left_as_it_is() {
+    for (file, why) in [
+        ("CURRENT", "RocksDB"),
+        ("OXNATIVE", "contreforts-oxdb-convert graph"),
+        ("notes.txt", "notes.txt"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(file), "").unwrap();
+        let error = ControlPlaneGraph::open(dir.path()).err().unwrap();
+        assert!(error.to_string().contains(why), "{error}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }
 
-#[cfg(feature = "oxnative")]
+#[test]
+fn an_empty_directory_or_an_interrupted_creation_is_a_new_store() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["LOCK", "wal-000001.log"] {
+        ControlPlaneGraph::open(dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join("MANIFEST")).unwrap();
+        assert!(dir.path().join(file).exists());
+    }
+    ControlPlaneGraph::open(dir.path()).unwrap();
+}
+
 /// Every write must be synced before it returns: the other participant is told
 /// at once, and a power loss must not leave it alone with an agreement.
-#[cfg(feature = "oxnative")]
 #[test]
 fn every_write_is_on_disk_when_it_returns() {
     let dir = tempfile::tempdir().unwrap();
@@ -424,11 +438,20 @@ fn every_write_is_on_disk_when_it_returns() {
             Box::new(|| assert!(graph.remove_dataset("urn:uuid:dataset-a").unwrap())),
         ),
     ];
-    let flushes = || graph.flushes.load(std::sync::atomic::Ordering::Relaxed);
     for (what, write) in writes {
-        let before = flushes();
         write();
-        assert_eq!(flushes(), before + 1, "{what}");
+        // What is left if the program stops here.
+        let copy = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+        }
+        let quads = |graph: &ControlPlaneGraph| {
+            let quads = graph.store.iter().map(|q| q.unwrap().to_string());
+            quads.collect::<std::collections::BTreeSet<_>>()
+        };
+        let left = ControlPlaneGraph::open(copy.path()).unwrap();
+        assert_eq!(quads(&left), quads(&graph), "{what}");
     }
 }
 
@@ -451,7 +474,6 @@ fn everything_survives_reopening_an_on_disk_store() {
                 "HttpData-PULL",
             ))
             .unwrap();
-        graph.flush().unwrap();
     }
     let graph = ControlPlaneGraph::open(dir.path()).unwrap();
     assert_eq!(graph.settings().unwrap(), Some(s));
@@ -674,8 +696,8 @@ fn reads_concurrent_with_rewrites_see_whole_records() {
 /// checks, to stand in for a record damaged by a torn write, an older
 /// release or a hand edit.
 fn corrupt(graph: &ControlPlaneGraph, subject: &str, predicate: &str) {
-    let subject = oxigraph::model::NamedNode::new(subject).unwrap();
-    let predicate = oxigraph::model::NamedNode::new(predicate).unwrap();
+    let subject = contreforts_oxdb::model::NamedNode::new(subject).unwrap();
+    let predicate = contreforts_oxdb::model::NamedNode::new(predicate).unwrap();
     let quads: Vec<_> = graph
         .store
         .quads_for_pattern(
@@ -925,7 +947,7 @@ fn eviction_removes_the_participant_too() {
         graph.put_negotiation(&n).unwrap();
     }
     assert!(graph.negotiation("urn:uuid:p0").unwrap().is_none());
-    let gone = oxigraph::model::Literal::new_simple_literal("did:web:p0.example");
+    let gone = contreforts_oxdb::model::Literal::new_simple_literal("did:web:p0.example");
     let hits = graph
         .store
         .quads_for_pattern(None, None, Some(gone.as_ref().into()), None)

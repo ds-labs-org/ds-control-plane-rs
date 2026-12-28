@@ -9,8 +9,8 @@
 //! sharing (and merging) one node. `rightOperand` is any JSON value on the
 //! wire, so it is stored as an `rdf:JSON` literal and round-trips exactly.
 
+use contreforts_oxdb::model::{BlankNode, Literal, NamedOrBlankNode, NamedOrBlankNodeRef};
 use control_plane_core::common::{Agreement, Constraint, Offer, Rule};
-use oxigraph::model::{BlankNode, Literal, NamedOrBlankNode, NamedOrBlankNodeRef};
 
 use crate::store::{GraphError, Reader, Writer, iri};
 use crate::vocab::{dscp, dspace, odrl, rdf};

@@ -5,8 +5,8 @@
 //!
 //! [`Dataset`]: control_plane_core::catalog::Dataset
 
+use contreforts_oxdb::model::{NamedNode, NamedOrBlankNode, Term};
 use control_plane_core::common::Offer;
-use oxigraph::model::{NamedNode, NamedOrBlankNode, Term};
 
 use crate::policy::{read_offer, write_offer};
 use crate::settings::{check_kind, settings_graph};

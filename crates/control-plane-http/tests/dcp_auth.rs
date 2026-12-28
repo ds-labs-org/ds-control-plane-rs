@@ -1531,6 +1531,8 @@ async fn two_control_planes_negotiate_with_their_credentials() {
 
 /// A running `identity-hub` of ds-identity-hub-rs.
 struct RealHub {
+    /// Its settings.
+    _directory: tempfile::TempDir,
     process: std::process::Child,
     base: String,
     did: String,
@@ -1545,26 +1547,45 @@ impl Drop for RealHub {
 
 impl RealHub {
     async fn start(issuer: &Issuer) -> Self {
-        let trust = ["--trusted-issuer-did", issuer.did()];
+        let trust = [("IDENTITY_HUB_TRUSTED_ISSUER_DIDS", issuer.did())];
         Self::start_as("credential-service", &trust).await
     }
 
     /// A hub in `mode`, which is also the last part of its DID.
-    async fn start_as(mode: &str, options: &[&str]) -> Self {
+    async fn start_as(mode: &str, settings: &[(&str, &str)]) -> Self {
         let program = std::env::var("IDENTITY_HUB")
             .expect("IDENTITY_HUB must be the path of ds-identity-hub-rs' identity-hub");
         // The port is part of the DID, so it has to be known beforehand.
         let (listener, addr) = listen().await;
         drop(listener);
-        let process = std::process::Command::new(program)
-            .args([mode, "--sts-client-id", "cp"])
-            .args(["--bind", &addr.to_string()])
-            .args(["--did-host", &addr.to_string()])
-            .args(options)
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("key");
+        std::fs::write(&key, [7; 32]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let addr_and_port = addr.to_string();
+        let hub = || {
+            let mut hub = std::process::Command::new(&program);
+            hub.env("CONFIG_STORE_PATH", directory.path().join("config"))
+                .env("CONFIG_STORE_KEY_FILE", &key);
+            hub
+        };
+        let imported = hub()
+            .args(["config", "import"])
+            .env("IDENTITY_HUB_MODE", mode)
+            .env("IDENTITY_HUB_BIND", &addr_and_port)
+            .env("IDENTITY_HUB_DID_HOST", &addr_and_port)
+            .env("IDENTITY_HUB_STS_CLIENT_ID", "cp")
             .env("IDENTITY_HUB_STS_CLIENT_SECRET", STS_SECRET)
-            .spawn()
-            .unwrap();
+            .envs(settings.iter().copied())
+            .status();
+        assert!(imported.unwrap().success());
+        let process = hub().spawn().unwrap();
         let hub = Self {
+            _directory: directory,
             process,
             base: format!("http://{addr}"),
             did: did_at(addr, mode),
@@ -1821,9 +1842,9 @@ async fn edc_and_this_control_plane_negotiate_with_dcp(format: &str) {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("issuer.json");
     std::fs::write(&file, config.to_string()).unwrap();
-    let config = ["--issuer-config", file.to_str().unwrap()];
+    let config = [("IDENTITY_HUB_ISSUER_CONFIG", file.to_str().unwrap())];
     let issuer = RealHub::start_as("issuer-service", &config).await;
-    let trust = ["--trusted-issuer-did", &issuer.did];
+    let trust = [("IDENTITY_HUB_TRUSTED_ISSUER_DIDS", issuer.did.as_str())];
     let our_hub = RealHub::start_as("credential-service", &trust).await;
     let edc_hub = RealHub::start_as("credential-service", &trust).await;
     let us = our_hub.control_plane(&issuer.did).await;
