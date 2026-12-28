@@ -242,6 +242,7 @@ mod tests {
             type_: "Dataset".to_string(),
             has_policy: offers,
             distribution: vec![],
+            properties: Default::default(),
         }
     }
 

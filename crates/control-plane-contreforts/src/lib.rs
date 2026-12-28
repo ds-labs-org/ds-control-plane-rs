@@ -38,10 +38,12 @@ pub const KINDS: [&str; 3] = [DATASET_KIND, NEGOTIATION_KIND, TRANSFER_KIND];
 const SOURCE: &str = "ds-control-plane-rs";
 
 /// A [`GraphError::Conflict`] is bad input (an id colliding with another
-/// record), so it is a `Config` error; anything else is a store failure.
+/// record), and so is a [`GraphError::Property`]: a `Config` error. Anything else is a store failure.
 fn to_api_err(e: GraphError) -> ConnectorError {
     match e {
-        GraphError::Conflict { .. } => ConnectorError::Config(e.to_string()),
+        GraphError::Conflict { .. } | GraphError::Property { .. } => {
+            ConnectorError::Config(e.to_string())
+        }
         e => ConnectorError::Api {
             message: e.to_string(),
         },
@@ -153,7 +155,9 @@ impl ControlPlaneConnector {
                 operation: format!("write (kind: {})", doc.kind),
             });
         }
-        let dataset: Dataset = serde_json::from_value(doc.fields.clone())?;
+        let mut dataset: Dataset = serde_json::from_value(doc.fields.clone())?;
+        // A dataset read by its id is a document, with a context of its own.
+        dataset.properties.remove("@context");
         if let Some(why) = lost_terms(&dataset.id, &doc.fields) {
             return Err(ConnectorError::Config(why));
         }
@@ -578,6 +582,29 @@ mod tests {
         assert_eq!(got.fields, doc.fields);
         let stored = serde_json::to_value(graph.dataset("urn:uuid:ds").unwrap().unwrap()).unwrap();
         assert_eq!(stored, doc.fields);
+    }
+
+    #[tokio::test]
+    async fn other_properties_are_pushed_and_pulled_or_refused() {
+        const OPERATIONS: &str = "https://example.org/contreforts/operations";
+        let connector = ControlPlaneConnector::new(graph());
+        let mut doc = dataset_doc("urn:uuid:ds");
+        doc.fields[OPERATIONS] = "[]".into();
+        connector.push(&doc).await.unwrap();
+        let kind = EntityKind::new(DATASET_KIND);
+        let got = connector.get(kind, "urn:uuid:ds").await.unwrap();
+        assert_eq!(got.fields, doc.fields);
+
+        // As `GET /catalog/datasets/:id` gives it.
+        let mut document = doc.clone();
+        document.fields["@context"] = serde_json::json!(["https://example.org/context"]);
+        connector.update(&document).await.unwrap();
+
+        doc.fields["title"] = "Lost until now".into();
+        match connector.update(&doc).await {
+            Err(ConnectorError::Config(why)) => assert!(why.contains("'title'"), "{why}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[tokio::test]

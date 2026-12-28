@@ -6,6 +6,7 @@ use control_plane_core::transfer::{DataFlow, FlowProgress, TransferProcess, Tran
 use serde_json::json;
 
 use super::*;
+use crate::vocab::{dcat, dcterms, dscp, odrl, rdf};
 
 fn settings() -> ConnectorSettings {
     ConnectorSettings {
@@ -75,6 +76,7 @@ fn dataset(id: &str, s: &ConnectorSettings) -> Dataset {
                 access_service: s.data_service(),
             },
         ],
+        properties: Default::default(),
     }
 }
 
@@ -107,6 +109,62 @@ fn dataset_round_trips_with_policy_and_distribution_order() {
         serde_json::to_value(&back).unwrap(),
         serde_json::to_value(&ds).unwrap()
     );
+}
+
+const OPERATIONS: &str = "https://example.org/contreforts/operations";
+
+#[test]
+fn a_dataset_keeps_its_other_properties_until_it_is_replaced() {
+    let (graph, s) = seeded();
+    let mut ds = dataset("urn:uuid:room", &s);
+    ds.properties.insert(OPERATIONS.into(), json!("[1.0]"));
+    ds.properties.insert("urn:example:owner".into(), json!(""));
+    graph.put_dataset(&ds).unwrap();
+    let stored = || graph.dataset("urn:uuid:room").unwrap().unwrap().properties;
+    assert_eq!(stored(), ds.properties);
+
+    // Nothing is said by these, so nothing is kept.
+    ds.properties = Default::default();
+    ds.properties.insert("title".into(), json!(null));
+    ds.properties.insert(OPERATIONS.into(), json!([]));
+    graph.put_dataset(&ds).unwrap();
+    assert!(stored().is_empty());
+}
+
+#[test]
+fn a_property_that_cannot_be_published_is_refused() {
+    let (graph, s) = seeded();
+    let ds = dataset("urn:uuid:room", &s);
+    graph.put_dataset(&ds).unwrap();
+    let before = serde_json::to_value(graph.datasets().unwrap()).unwrap();
+    for (name, value) in [
+        // Who sees the dataset is not for whoever pushes it to say.
+        (dscp("accessPolicy"), json!("urn:uuid:everyone")),
+        (dscp("accessPolicy").replace("https", "http"), json!("x")),
+        (dcat("distribution"), json!("x")),
+        (dcterms("modified"), json!("2099-01-01T00:00:00Z")),
+        (odrl("hasPolicy"), json!("x")),
+        (rdf("type"), json!("x")),
+        ("https://w3id.org/dspace/2024/1/state".into(), json!("x")),
+        // Lost in JSON-LD.
+        ("title".into(), json!("x")),
+        ("dct:title".into(), json!("x")),
+        ("https://example.org/a b".into(), json!("x")),
+        // Changed by JSON-LD.
+        (OPERATIONS.into(), json!({ "name": "matrix.notify" })),
+        (OPERATIONS.into(), json!(["one"])),
+        (OPERATIONS.into(), json!(1)),
+    ] {
+        let mut ds = ds.clone();
+        ds.properties.insert(name.clone(), value);
+        let refused = graph.put_dataset(&ds);
+        assert!(
+            matches!(&refused, Err(GraphError::Property { property, .. }) if *property == name),
+            "{name}: {refused:?}"
+        );
+    }
+    let after = serde_json::to_value(graph.datasets().unwrap()).unwrap();
+    assert_eq!(after, before);
 }
 
 #[test]

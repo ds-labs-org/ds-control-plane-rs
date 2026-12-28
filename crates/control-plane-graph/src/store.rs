@@ -23,7 +23,7 @@ use contreforts_oxdb::model::{
 };
 use contreforts_oxdb::{StorageError, Store};
 
-use crate::vocab::{dscp, rdf, xsd};
+use crate::vocab::{dscp, is_ours, rdf, xsd};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GraphError {
@@ -46,6 +46,14 @@ pub enum GraphError {
         node: String,
         kind: String,
         reason: String,
+    },
+    /// A dataset carries a property that can't be published as it is.
+    /// Nothing was written.
+    #[error("{node} can't have the property '{property}': {reason}")]
+    Property {
+        node: String,
+        property: String,
+        reason: &'static str,
     },
     #[error("stored record {node} has an unreadable <{property}>: {value}")]
     Invalid {
@@ -483,6 +491,27 @@ impl Reader<'_> {
                 property: predicate.to_string(),
                 value,
             })
+    }
+
+    /// The properties of `subject` in vocabularies other than [`OURS`], each
+    /// with its text.
+    pub(crate) fn others(
+        &self,
+        subject: NamedOrBlankNodeRef<'_>,
+    ) -> Result<Vec<(String, String)>, GraphError> {
+        let mut out = Vec::new();
+        for quad in self
+            .store
+            .quads_for_pattern(Some(subject), None, None, Some(self.graph))
+        {
+            let quad = quad?;
+            if let Term::Literal(value) = quad.object
+                && !is_ours(quad.predicate.as_str())
+            {
+                out.push((quad.predicate.into_string(), value.value().to_string()));
+            }
+        }
+        Ok(out)
     }
 
     /// The subjects carrying `predicate` with the plain string `value`.

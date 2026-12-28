@@ -144,6 +144,14 @@ verifier: see "DCP authentication" below.
   who learns a finalized agreement id can open a transfer under it. With
   DCP on, the `assignee` is the authenticated DID and only that
   participant can use it (see "DCP authentication").
+- **Other properties of a dataset** (2026-12-29): a dataset can say more of
+  itself, such as the operations of its data plane, in a vocabulary that isn't
+  the catalog's. DCAT allows such properties. They are stored as text on the
+  dataset's node and published as they are. The name must be a full IRI
+  (`http`, `https` or `urn`) and the value a text, because JSON-LD drops or
+  changes the rest. A term of DCAT, Dublin Core, ODRL, RDF, DSP or this
+  project's own vocabulary is refused: `dscp:accessPolicy` would change who
+  sees the dataset. What can't be published is refused, not dropped.
 - **Catalog seeding**: a fresh settings graph is seeded with exactly one
   dataset id (`urn:uuid:control-plane-rs-seed-dataset`); more can be added
   only through the Contreforts connector (the management API is for the

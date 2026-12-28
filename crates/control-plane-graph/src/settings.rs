@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
+use serde_json::Value;
 
 use contreforts_oxdb::model::{Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term};
 use control_plane_core::catalog::{DataService, Dataset, Distribution};
@@ -17,7 +18,9 @@ use control_plane_core::catalog::{DataService, Dataset, Distribution};
 use crate::policy::{read_offer, write_offer};
 use crate::runtime::Record;
 use crate::store::{ControlPlaneGraph, GraphError, Reader, Writer, iri, lookup_iri, readable};
-use crate::vocab::{SETTINGS_GRAPH, SETTINGS_NODE, dcat, dcterms, dscp, dspace, odrl, xsd};
+use crate::vocab::{
+    SETTINGS_GRAPH, SETTINGS_NODE, dcat, dcterms, dscp, dspace, is_ours, odrl, xsd,
+};
 
 /// The connector's own identity, as stored in the settings graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +110,11 @@ fn read_dataset(r: &Reader<'_>, node: &NamedNode) -> Result<Record<Dataset>, Gra
             type_: "Dataset".to_string(),
             has_policy,
             distribution,
+            properties: r
+                .others(subject)?
+                .into_iter()
+                .map(|(property, value)| (property, Value::String(value)))
+                .collect(),
         },
         // Datasets stored before they were timestamped have no
         // `dcterms:modified`; they count as unchanged since the epoch rather
@@ -116,6 +124,34 @@ fn read_dataset(r: &Reader<'_>, node: &NamedNode) -> Result<Record<Dataset>, Gra
             None => chrono::DateTime::UNIX_EPOCH,
         },
     })
+}
+
+/// The IRI and the text of one property of `dataset`, if it can be published.
+/// A catalog goes through JSON-LD: a name without its vocabulary gets lost,
+/// and only a text comes out as it went in.
+fn property<'a>(
+    dataset: &Dataset,
+    name: &str,
+    value: &'a Value,
+) -> Result<(NamedNode, &'a str), GraphError> {
+    let refused = |reason| GraphError::Property {
+        node: dataset.id.clone(),
+        property: name.to_string(),
+        reason,
+    };
+    // `dct:title` is an IRI too, but not one anyone could resolve.
+    let full = ["http://", "https://", "urn:"];
+    let iri = NamedNode::new(name)
+        .ok()
+        .filter(|_| full.iter().any(|scheme| name.starts_with(scheme)))
+        .ok_or_else(|| refused("its name isn't a full IRI"))?;
+    if is_ours(name) {
+        return Err(refused("it is a term of the catalog itself"));
+    }
+    let text = value
+        .as_str()
+        .ok_or_else(|| refused("its value isn't a text"))?;
+    Ok((iri, text))
 }
 
 /// Refuses to write `node` as a `class` record when it is the settings
@@ -258,7 +294,8 @@ impl ControlPlaneGraph {
     /// the same dataset) with a different endpoint: data service nodes are
     /// shared, so a push only adds new ones and never moves an existing
     /// endpoint. The connector's own service is written by
-    /// [`Self::put_settings`] alone.
+    /// [`Self::put_settings`] alone. Fails with [`GraphError::Property`] when
+    /// one of its other properties can't be published.
     pub fn put_dataset(&self, dataset: &Dataset) -> Result<(), GraphError> {
         let _guard = self.write_guard();
         self.write_dataset(dataset)
@@ -310,6 +347,14 @@ impl ControlPlaneGraph {
         }
         for (i, offer) in dataset.has_policy.iter().enumerate() {
             write_offer(&mut w, node.clone(), odrl("hasPolicy"), i, offer);
+        }
+        for (name, value) in &dataset.properties {
+            // As in the offers, these say nothing.
+            if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+                continue;
+            }
+            let (name, text) = property(dataset, name, value)?;
+            w.add_str(node.clone(), name.into_string(), text);
         }
         let mut records = Vec::new();
         let mut pushed: HashMap<NamedNode, String> = HashMap::new();

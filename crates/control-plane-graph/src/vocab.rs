@@ -21,6 +21,34 @@ pub const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 /// term, and `order`.
 pub const DSCP: &str = "https://ds42.org/ontologies/ds-control-plane-rs#";
 
+/// The vocabularies whose terms this store writes itself, or would have to
+/// write otherwise than as text. See [`is_ours`].
+pub const OURS: &[&str] = &[
+    DCAT,
+    DCTERMS,
+    ODRL,
+    RDF,
+    DSCP,
+    "http://www.w3.org/2000/01/rdf-schema#",
+    "http://www.w3.org/2002/07/owl#",
+    "http://purl.org/dc/elements/1.1/",
+    // Every version of it.
+    "https://w3id.org/dspace/",
+];
+
+/// Whether `property` is a term of [`OURS`], written with `http` or `https`:
+/// not one that whoever adds a dataset may set as they like.
+pub fn is_ours(property: &str) -> bool {
+    let bare = |iri: &str| {
+        iri.strip_prefix("https://")
+            .or_else(|| iri.strip_prefix("http://"))
+            .unwrap_or(iri)
+            .to_string()
+    };
+    let property = bare(property);
+    OURS.iter().any(|v| property.starts_with(&bare(v)))
+}
+
 /// Named graph holding the connector's settings: its identity and the
 /// catalog it serves. Kept apart from [`RUNTIME_GRAPH`] by graph name
 /// inside one store, the same split Contreforts' own `CONFIG_GRAPH` makes
