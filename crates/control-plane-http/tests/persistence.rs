@@ -267,6 +267,7 @@ async fn one_unreadable_record_neither_stops_startup_nor_hides_the_catalog() {
                         endpoint_url: "http://x.example/dsp".to_string(),
                     },
                 }],
+                properties: Default::default(),
             })
             .unwrap();
         graph
@@ -302,6 +303,60 @@ async fn one_unreadable_record_neither_stops_startup_nor_hides_the_catalog() {
         .map(|d| d["@id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["urn:uuid:control-plane-rs-seed-dataset"]);
+}
+
+/// A data plane says what it can do in properties of its own.
+#[tokio::test]
+async fn other_properties_are_published_as_they_were_stored() {
+    use control_plane_core::catalog::Dataset;
+    use control_plane_graph::ControlPlaneGraph;
+
+    const OPERATIONS: &str = "https://example.org/contreforts/operations";
+    let dir = tempfile::tempdir().unwrap();
+    let start = || control_plane_http::build(config(dir.path(), "http://me.example"));
+    drop(start().await.unwrap());
+    // About 1 MB, with all that a passage through JSON-LD or RDF could change.
+    let schema = serde_json::json!({
+        "description": "é € 😀 \" \\ \n\t\r \u{1} </script>",
+        "maximum": 9_007_199_254_740_993_u64,
+        "enum": ["x".repeat(1_000_000)],
+    });
+    let document = serde_json::json!([{ "name": "matrix.notify", "inputSchema": schema }]);
+    let text = document.to_string();
+    let id = "urn:uuid:room";
+    {
+        let graph = ControlPlaneGraph::open(dir.path()).unwrap();
+        let mut dataset: Dataset = graph.datasets().unwrap().remove(0);
+        dataset.id = id.to_string();
+        dataset
+            .properties
+            .insert(OPERATIONS.into(), text.clone().into());
+        graph.put_dataset(&dataset).unwrap();
+    }
+
+    let app = start().await.unwrap();
+    let request = serde_json::json!({
+        "@context": ["https://w3id.org/dspace/2025/1/context.jsonld"],
+        "@type": "CatalogRequestMessage",
+    });
+    let path = "/dsp/2025-1/catalog/request";
+    let (status, catalog) = call(&app.router, "POST", path, Some(request)).await;
+    assert_eq!(status, StatusCode::OK);
+    let datasets = catalog["dataset"].as_array().unwrap();
+    assert_eq!(datasets.len(), 2);
+    for dataset in datasets {
+        let published = dataset["@id"] == id;
+        assert_eq!(dataset[OPERATIONS] == text.as_str(), published);
+        assert_eq!(
+            dataset.as_object().unwrap().len(),
+            4 + usize::from(published)
+        );
+    }
+    let path = format!("/dsp/2025-1/catalog/datasets/{id}");
+    let (status, dataset) = call(&app.router, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(dataset[OPERATIONS] == text.as_str());
+    assert!(dataset["@context"].is_array());
 }
 
 /// A stand-in Consumer that records the path of every message it receives

@@ -191,5 +191,6 @@ pub fn seed_dataset(service: DataService) -> Dataset {
             format: SEED_FORMAT.to_string(),
             access_service: service,
         }],
+        properties: Default::default(),
     }
 }

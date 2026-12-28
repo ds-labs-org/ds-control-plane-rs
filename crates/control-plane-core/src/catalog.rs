@@ -2,6 +2,7 @@
 //! [Catalog Protocol](https://eclipse-dataspace-protocol-base.github.io/DataspaceProtocol/HEAD/#catalog-protocol).
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::common::{Offer, dsp_context};
 
@@ -95,6 +96,11 @@ pub struct Dataset {
     #[serde(rename = "hasPolicy")]
     pub has_policy: Vec<Offer>,
     pub distribution: Vec<Distribution>,
+    /// What else the dataset says of itself, in vocabularies other than the
+    /// catalog's, such as the operations of a data plane. DCAT allows it.
+    /// `control-plane-graph` says which ones can be published.
+    #[serde(flatten)]
+    pub properties: Map<String, Value>,
 }
 
 /// The standalone `ACK - Dataset` document returned by
