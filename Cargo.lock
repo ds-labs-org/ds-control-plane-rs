@@ -474,7 +474,7 @@ dependencies = [
 [[package]]
 name = "contreforts-oxdb"
 version = "0.1.0"
-source = "git+https://github.com/contreforts-ai/contreforts-oxdb?rev=b6dc55ea6557ce78d2423b31820f9dcea30d3db2#b6dc55ea6557ce78d2423b31820f9dcea30d3db2"
+source = "git+https://github.com/contreforts-ai/contreforts-oxdb?rev=45c207fa83b9ad16c0ab72b788f9bbf0265cb90c#45c207fa83b9ad16c0ab72b788f9bbf0265cb90c"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",

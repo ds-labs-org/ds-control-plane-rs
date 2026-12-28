@@ -53,7 +53,7 @@ odrl-engine = { package = "engine", git = "https://github.com/ds-labs-org/ds-odr
 # crates/control-plane-contreforts). Versions match ds-identity-hub-rs and
 # ds-sql-dps-rs.
 # `keyed-hash`: counterparties write to these stores. contreforts-config uses this one too.
-contreforts-oxdb = { git = "https://github.com/contreforts-ai/contreforts-oxdb", rev = "b6dc55ea6557ce78d2423b31820f9dcea30d3db2", features = ["keyed-hash"] }
+contreforts-oxdb = { git = "https://github.com/contreforts-ai/contreforts-oxdb", rev = "45c207fa83b9ad16c0ab72b788f9bbf0265cb90c", features = ["keyed-hash"] }
 # In memory only: contreforts-core validates with it. Without its RocksDB backend.
 oxigraph = { version = "0.5", default-features = false }
 async-trait = "0.1"

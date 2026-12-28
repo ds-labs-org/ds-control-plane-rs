@@ -717,7 +717,7 @@ are. To keep their content, stop the server, then convert each one to a new
 directory:
 
 ```bash
-cargo install --locked --git https://github.com/contreforts-ai/contreforts-oxdb contreforts-oxdb-convert
+cargo install --locked --git https://github.com/contreforts-ai/contreforts-oxdb --rev 45c207fa83b9ad16c0ab72b788f9bbf0265cb90c contreforts-oxdb-convert
 
 contreforts-oxdb-convert config <CONFIG_STORE_PATH> <new directory> --key <CONFIG_STORE_KEY_FILE>
 contreforts-oxdb-convert graph <GRAPH_STORE_PATH> <new directory>
