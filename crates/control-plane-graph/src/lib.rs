@@ -1,4 +1,4 @@
-//! The RDF store behind `ds-control-plane-rs`: an embedded Oxigraph store
+//! The RDF store behind `ds-control-plane-rs`: an embedded store
 //! holding the connector's **settings** (its identity and the catalog
 //! datasets/ODRL offers it serves) and its **runtime state** (contract
 //! negotiations and transfer processes) as real triples in two named

@@ -57,7 +57,7 @@ contreforts-core = { path = "../../vendor/contreforts-core" }
 control-plane-contreforts = { path = "../control-plane-contreforts" }
 # tests/persistence.rs damages a stored record directly, below the graph
 # crate's write checks, to check that startup and listings survive it.
-oxigraph = { workspace = true }
+contreforts-oxdb = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 # Runs the real `eclipsedataspacetck/dsp-tck-runtime` container in
 # tests/dsp_tck.rs, same crate this project's sibling ds-sql-dps-rs uses for

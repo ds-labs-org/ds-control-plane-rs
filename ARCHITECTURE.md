@@ -186,7 +186,7 @@ as the Consumer's Credential Service. The verifier lives in
 `crates/control-plane-dcp` (no axum), ported from the hub's `auth.rs`,
 `outbound.rs`, `validation.rs` and `SeenJtiCache`, on `ds-dcp-core-rs`
 pinned at the hub's rev (`78ef8d0`). `ds-dcp-core-rs` brings `p256` 0.13
-and so `sha2`/`digest` 0.10, next to oxigraph's 0.11, which
+and so `sha2`/`digest` 0.10, next to `spareval`'s 0.11, which
 `control-plane-graph`'s `sha2 = "0.11"` guard keeps in the build.
 
 **What a request must carry.** `Authorization: Bearer <SI token>`, a
@@ -556,7 +556,7 @@ and a workspace member that inherits `version`/`edition` from the root
 in an existing checkout; `.github/workflows/ci.yml` checks it out with
 `submodules: true`.
 
-**The store (`crates/control-plane-graph`):** one embedded Oxigraph store
+**The store (`crates/control-plane-graph`):** one embedded store
 with two named graphs, split the way Contreforts' own `CONFIG_GRAPH`
 separates configuration from synced data:
 
@@ -594,7 +594,7 @@ found") matched with `quads_for_pattern`, and everything else a
 counterparty sends is a plain literal. Each write replaces a record's node
 and the blank nodes under it in one transaction, under a write lock, so
 `update_negotiation`/`update_transfer` are atomic read-modify-writes.
-Getters hold the same lock (an `RwLock`) for reading: Oxigraph takes a new
+Getters hold the same lock (an `RwLock`) for reading: the store takes a new
 snapshot on every `quads_for_pattern`, and a record is decoded with many of
 them, so an unguarded read racing a rewrite could list blank children that
 are already gone and fail with `GraphError::Missing`. Reads run alongside
@@ -624,17 +624,12 @@ restarts on the same directory and reads everything back, including
 negotiations a restart caught in flight, which are resumed). Unset, the
 store is in memory as before. Every write is synced to disk (fsync)
 before it returns, so nothing is acknowledged to another participant that a
-power loss could undo. Only evictions of old records are not: the next write
-redoes one that is lost. If the sync fails (a full disk), the request fails
-although the change may be there; the store may then refuse writes until the
-server restarts. The storage is
-[oxnative](https://github.com/ds-labs-org/oxnative), in pure Rust, on by
-default through `control-plane-graph`'s own `oxnative` feature. Only the
-contreforts-ai fork of Oxigraph has it: the workspace's `[patch.crates-io]`
-puts that fork in place of the released crates. Cargo applies that section
-only from the root workspace, so a project depending on
-`control-plane-graph` with its default features must copy the four patch
-lines of this repository's `Cargo.toml`. Only one process can hold a store directory open:
+power loss could undo. If the sync fails (a full disk), the request fails and
+readers don't see the change, but it may be there after a restart; the store
+refuses writes until then. The storage is
+[contreforts-oxdb](https://github.com/contreforts-ai/contreforts-oxdb), in pure
+Rust, with its feature `keyed-hash` since counterparties write to it.
+Only one process can hold a store directory open:
 while the server runs, a separate process cannot open `GRAPH_STORE_PATH`
 (and an in-memory store cannot be shared at all). Connector writes to a
 running server therefore go through the server's own handle, `App::graph`
@@ -714,25 +709,31 @@ depend on, so eviction removes every other negotiation first; the record
 being written is never a candidate, so once every other negotiation is
 finalized a new one evicts the oldest finalized one rather than itself.
 
-### Moving a RocksDB store
+### Moving the store of an earlier release
 
-A release before oxnative wrote `GRAPH_STORE_PATH` with RocksDB. This one
-refuses that directory and leaves it as it is. To keep its content, stop the
-server, then copy it to a new directory and point `GRAPH_STORE_PATH` there:
+Before 2026-12-28 the stores were on oxnative, and earlier `GRAPH_STORE_PATH` was
+a RocksDB store. This release refuses these directories and leaves them as they
+are. To keep their content, stop the server, then convert each one to a new
+directory:
+
+```bash
+cargo install --locked --git https://github.com/contreforts-ai/contreforts-oxdb contreforts-oxdb-convert
+
+contreforts-oxdb-convert config <CONFIG_STORE_PATH> <new directory> --key <CONFIG_STORE_KEY_FILE>
+contreforts-oxdb-convert graph <GRAPH_STORE_PATH> <new directory>
+```
+
+The key file stays the same. Move the new directories to the place of the old
+ones, or change both: `CONFIG_STORE_PATH` in the environment, and
+`GRAPH_STORE_PATH` with `config import`.
+
+For a RocksDB store, instead of the last command:
 
 ```bash
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" ghcr.io/oxigraph/oxigraph:0.5.8 \
   dump --location /w/old-store --file /w/store.nq
-
-cargo install --git https://github.com/contreforts-ai/oxigraph \
-  --rev b2075887846d968414509adb7ca69338c717285b oxigraph-cli \
-  --features oxigraph/oxnative --root oxnative-cli
-oxnative-cli/bin/oxigraph load --location new-store --file store.nq
+contreforts-oxdb-convert load store.nq <new directory>
 ```
-
-The first tool reads RocksDB, the second writes oxnative. That
-`cargo install` also compiles RocksDB, so it needs a C++ toolchain and
-libclang; the server itself does not.
 
 ## TCK conformance snapshot
 

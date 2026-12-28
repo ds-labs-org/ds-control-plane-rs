@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 
+use contreforts_oxdb::model::{Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term};
 use control_plane_core::catalog::{DataService, Dataset, Distribution};
-use oxigraph::model::{Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term};
 
 use crate::policy::{read_offer, write_offer};
 use crate::runtime::Record;

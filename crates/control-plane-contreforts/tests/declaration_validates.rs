@@ -19,8 +19,8 @@ fn declaration_validates_against_contreforts_meta_shapes() {
 /// RDF, so a kind mentioned only in a comment does not count.
 #[test]
 fn declaration_names_exactly_the_kinds_the_connector_serves() {
-    use oxigraph::io::{RdfFormat, RdfParser};
-    use oxigraph::model::Term;
+    use contreforts_oxdb::io::{RdfFormat, RdfParser};
+    use contreforts_oxdb::model::Term;
 
     const ENTITY_KIND: &str = "https://contreforts.ds-labs.org/ontologies/declaration#entityKind";
     let declared: std::collections::BTreeSet<String> = RdfParser::from_format(RdfFormat::Turtle)

@@ -9,9 +9,9 @@
 //! [`ControlPlaneGraph::agreement`] only follows the Provider's type.
 
 use chrono::Utc;
+use contreforts_oxdb::model::{NamedNode, NamedOrBlankNodeRef, Quad};
 use control_plane_core::consumer::{ConsumerNegotiation, ConsumerTransfer};
 use control_plane_core::negotiation::NegotiationState;
-use oxigraph::model::{NamedNode, NamedOrBlankNodeRef, Quad};
 
 use crate::policy::{read_agreement, read_offer, write_agreement, write_offer};
 use crate::runtime::{

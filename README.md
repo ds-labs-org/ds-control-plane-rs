@@ -81,7 +81,7 @@ crates/
   control-plane-core/   Domain types: DCAT/ODRL-flavored catalog vocabulary,
                         the ContractNegotiation and TransferProcess state
                         machines, and their DSP wire message shapes.
-  control-plane-graph/  Oxigraph RDF store: the settings graph (connector
+  control-plane-graph/  RDF store: the settings graph (connector
                         identity, catalog datasets and ODRL offers) and the
                         runtime graph (negotiations, transfer processes),
                         in memory or on disk.
@@ -167,9 +167,9 @@ restart. Unset, they are kept in memory. The directory must be
 missing, empty, or already this store; any other is refused, so with a
 volume mounted there (ext4 has a `lost+found`), use a subdirectory of it.
 
-Releases before the move to [oxnative](https://github.com/ds-labs-org/oxnative)
-wrote that directory with RocksDB. Such a directory is refused, and left as it
-is: see ["Moving a RocksDB store"](ARCHITECTURE.md#moving-a-rocksdb-store).
+Releases before 2026-12-28 wrote that directory, and the one of the settings, with
+another storage engine. Such a directory is refused, and left as it is: see ["Moving the
+store of an earlier release"](ARCHITECTURE.md#moving-the-store-of-an-earlier-release).
 
 DCP authentication is configured with:
 

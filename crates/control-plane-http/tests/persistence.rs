@@ -219,8 +219,8 @@ async fn without_a_store_path_nothing_is_kept() {
 /// Deletes every `predicate` triple of `subject` straight in the on-disk
 /// store, below the graph crate's write checks.
 fn corrupt(store: &std::path::Path, subject: &str, predicate: &str) {
-    use oxigraph::model::NamedNode;
-    let store = oxigraph::store::Store::open(store).unwrap();
+    use contreforts_oxdb::model::NamedNode;
+    let store = contreforts_oxdb::Store::open(store).unwrap();
     let subject = NamedNode::new(subject).unwrap();
     let predicate = NamedNode::new(predicate).unwrap();
     let quads: Vec<_> = store
@@ -236,7 +236,6 @@ fn corrupt(store: &std::path::Path, subject: &str, predicate: &str) {
     for q in quads {
         store.remove(&q).unwrap();
     }
-    store.flush().unwrap();
 }
 
 #[tokio::test]
@@ -278,7 +277,6 @@ async fn one_unreadable_record_neither_stops_startup_nor_hides_the_catalog() {
                 "HttpData-PULL",
             ))
             .unwrap();
-        graph.flush().unwrap();
     }
     corrupt(dir.path(), "urn:uuid:svcx", &dcat("endpointURL"));
     corrupt(dir.path(), "urn:uuid:t-bad", &dspace("state"));
@@ -392,7 +390,6 @@ async fn in_flight_negotiations_are_resumed_after_a_restart() {
         for n in [&requested, &agreed, &verified] {
             app.graph.put_negotiation(n).unwrap();
         }
-        app.graph.flush().unwrap();
     }
 
     let app = control_plane_http::build(config(dir.path(), "http://after.example"))
@@ -467,12 +464,12 @@ async fn a_pending_callback_does_not_keep_the_store_locked() {
 /// shown to everyone.
 #[tokio::test]
 async fn a_store_with_access_policies_needs_the_feature_that_applies_them() {
+    use contreforts_oxdb::model::{NamedNode, Quad};
     use control_plane_graph::vocab::{SETTINGS_GRAPH, dscp, rdf};
-    use oxigraph::model::{NamedNode, Quad};
 
     let dir = tempfile::tempdir().unwrap();
     let node = |iri: &str| NamedNode::new(iri).unwrap();
-    let store = oxigraph::store::Store::open(dir.path()).unwrap();
+    let store = contreforts_oxdb::Store::open(dir.path()).unwrap();
     let policy = Quad::new(
         node("urn:uuid:who"),
         node(&rdf("type")),
@@ -480,7 +477,6 @@ async fn a_store_with_access_policies_needs_the_feature_that_applies_them() {
         node(SETTINGS_GRAPH),
     );
     store.insert(&policy).unwrap();
-    store.flush().unwrap();
     drop(store);
 
     let started = control_plane_http::build(config(dir.path(), "http://cp.example")).await;

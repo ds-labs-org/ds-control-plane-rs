@@ -1,7 +1,7 @@
 //! The data planes registered with this connector, in the settings graph.
 
 use chrono::Utc;
-use oxigraph::model::{Literal, NamedNode, NamedOrBlankNodeRef, Term};
+use contreforts_oxdb::model::{Literal, NamedNode, NamedOrBlankNodeRef, Term};
 
 use crate::runtime::{has_open_flow_on, runtime_graph};
 use crate::store::{ControlPlaneGraph, GraphError, Reader, Writer, iri, readable};

@@ -11,26 +11,29 @@
 //! node reachable from it are removed and the new triples inserted, in one
 //! transaction, under a process-wide write lock so a read-modify-write
 //! (`update_negotiation`, `update_transfer`) cannot interleave with
-//! another one. Getters hold the same lock for reading: Oxigraph takes a
+//! another one. Getters hold the same lock for reading: the store takes a
 //! new snapshot on every `quads_for_pattern`, so without it a record read
 //! during a rewrite could list blank children that are already gone.
 
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use oxigraph::model::{
+use contreforts_oxdb::model::{
     BlankNode, GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef,
     Quad, Term,
 };
-use oxigraph::store::{StorageError, Store};
+use contreforts_oxdb::{StorageError, Store};
 
 use crate::vocab::{dscp, rdf, xsd};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GraphError {
     #[error("invalid IRI: {0}")]
-    Iri(#[from] oxigraph::model::IriParseError),
+    Iri(#[from] contreforts_oxdb::model::IriParseError),
     #[error("store error: {0}")]
     Storage(#[from] StorageError),
+    /// [`ControlPlaneGraph::open`] refused a directory, and left it as it is.
+    #[error("{path}: {reason}")]
+    NotAStore { path: String, reason: String },
     #[error("stored JSON value could not be read back: {0}")]
     Json(#[from] serde_json::Error),
     #[error("stored record {node} is missing required property <{property}>")]
@@ -53,18 +56,15 @@ pub enum GraphError {
 }
 
 /// The connector's RDF store: settings and runtime state in two named
-/// graphs of one Oxigraph store. See `../../../ARCHITECTURE.md`,
+/// graphs of one store. See `../../../ARCHITECTURE.md`,
 /// "Contreforts: settings and runtime persistence".
 pub struct ControlPlaneGraph {
     pub(crate) store: Store,
     /// Held for writing by every write and for reading by every public
     /// getter, so a getter decodes a whole record from one state of the
-    /// store. Oxigraph takes a fresh snapshot per `quads_for_pattern`, and
+    /// store. It takes a fresh snapshot per `quads_for_pattern`, and
     /// a record is read with many of them.
     lock: RwLock<()>,
-    /// How many times [`Self::flush`] ran.
-    #[cfg(test)]
-    pub(crate) flushes: std::sync::atomic::AtomicUsize,
 }
 
 impl ControlPlaneGraph {
@@ -73,35 +73,37 @@ impl ControlPlaneGraph {
     /// configured.
     pub fn open_in_memory() -> Result<Self, GraphError> {
         Ok(Self {
-            store: Store::new()?,
+            store: Store::new(),
             lock: RwLock::new(()),
-            #[cfg(test)]
-            flushes: Default::default(),
         })
     }
 
     /// Opens (creating it if needed) an on-disk store at `path`, so
     /// settings and runtime state survive a restart. Only one process may
-    /// hold a given path open at a time. A RocksDB store, which earlier
-    /// releases wrote, is refused.
-    #[cfg(feature = "oxnative")]
+    /// hold a given path open at a time. A directory that holds anything
+    /// else is refused, such as the store of an earlier release: started as
+    /// new, the connector would look as if it had lost its agreements.
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, GraphError> {
+        let path = path.as_ref();
+        if let Some(reason) = not_a_store(path).map_err(StorageError::from)? {
+            return Err(GraphError::NotAStore {
+                path: path.display().to_string(),
+                reason,
+            });
+        }
+        let store = Store::open(path)?;
+        if let Some(file) = store.stats().rejected_log {
+            tracing::warn!(
+                file = %file.display(),
+                "the store's last change could not be read, and was put in this file. After a \
+                 crash it was never confirmed: remove the file. Without one, the disk damaged it: \
+                 restore a backup"
+            );
+        }
         Ok(Self {
-            store: Store::open(path)?,
+            store,
             lock: RwLock::new(()),
-            #[cfg(test)]
-            flushes: Default::default(),
         })
-    }
-
-    /// Flushes buffered writes to disk (a no-op for an in-memory store).
-    /// Every write does it already.
-    #[cfg(feature = "oxnative")]
-    pub fn flush(&self) -> Result<(), GraphError> {
-        #[cfg(test)]
-        self.flushes
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(self.store.flush()?)
     }
 
     /// Taken by every public write for its whole duration.
@@ -138,8 +140,7 @@ impl ControlPlaneGraph {
 
     /// [`Self::replace`] for several records in one transaction, so either
     /// every record is rewritten or none is. When a root appears more than
-    /// once, its last entry wins. They are on disk when it returns. If that
-    /// last step fails, it is an error although readers see the new records.
+    /// once, its last entry wins. They are on disk when it returns.
     pub(crate) fn replace_all(
         &self,
         graph: &NamedNode,
@@ -156,17 +157,14 @@ impl ControlPlaneGraph {
         }
         let mut transaction = self.store.start_transaction()?;
         for quad in &old {
-            transaction.remove(quad);
+            transaction.remove(quad)?;
         }
         for (_, quads) in &latest {
             for quad in quads {
-                transaction.insert(quad);
+                transaction.insert(quad)?;
             }
         }
         transaction.commit()?;
-        // A commit alone can still be lost to a power failure.
-        #[cfg(feature = "oxnative")]
-        self.flush()?;
         Ok(())
     }
 
@@ -217,9 +215,8 @@ impl ControlPlaneGraph {
         }
         let mut transaction = self.store.start_transaction()?;
         for quad in &old {
-            transaction.remove(quad);
+            transaction.remove(quad)?;
         }
-        // Not flushed: the next write redoes an eviction that is lost.
         transaction.commit()?;
         Ok(())
     }
@@ -256,6 +253,40 @@ impl ControlPlaneGraph {
             graph: graph.as_ref().into(),
         }
     }
+}
+
+/// Why `path` can't be opened: it holds something that this release didn't
+/// write. `None` for one that is missing or empty, or holds a store.
+fn not_a_store(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    let entries = match path.read_dir() {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    let holds = |name: &str| names.iter().any(|n| n == name);
+    let manual = "see \"Moving the store of an earlier release\" in ARCHITECTURE.md";
+    Ok(if holds("OXNATIVE") {
+        Some(format!(
+            "written by an earlier release, with oxnative. Convert it once with \
+             `contreforts-oxdb-convert graph {} <new store>`: {manual}",
+            path.display()
+        ))
+    } else if holds("CURRENT") {
+        Some(format!(
+            "written by an earlier release, with RocksDB: {manual}"
+        ))
+    } else if holds("MANIFEST") {
+        None
+    } else {
+        // What an interrupted creation leaves.
+        let started = |n: &String| ["LOCK", "MANIFEST.tmp", "wal-000001.log"].contains(&n.as_str());
+        let other = names.iter().find(|n| !started(n));
+        other.map(|name| format!("not a store, it holds {name:?}: use another directory"))
+    })
 }
 
 /// Accumulates the quads for one record in one named graph.
