@@ -391,6 +391,41 @@ async fn a_policy_that_cannot_be_applied_as_written_is_refused() {
     assert_eq!(status, 404, "nothing was stored");
 }
 
+/// The editor (`ds-prose-rs`) keeps the way a policy was written, and makes lists
+/// of its own. They say the same.
+#[tokio::test]
+async fn a_policy_can_be_written_in_the_other_ways_of_json_ld() {
+    let issuer = Issuer::start().await;
+    let cp = with_orders(&[&issuer]).await;
+    let did = "did:web:a.example";
+    let policy = json!({
+        "@context": "http://www.w3.org/ns/odrl.jsonld",
+        "@type": "Set",
+        "uid": POLICY,
+        "odrl:permission": {
+            "action": ["access"],
+            "constraint": {
+                "leftOperand": {"@id": "participant"},
+                "operator": "odrl:isAnyOf",
+                "rightOperand": [{"@value": did}, "did:web:b.example"]
+            }
+        },
+        "prohibition": [{"action": "access", "constraint": [
+            {"leftOperand": "participant", "operator": "eq", "rightOperand": ["did:web:c.example"]}]}]
+    });
+    let (status, body) = write_policy(&cp, policy).await;
+    assert_eq!(status, 200, "{body}");
+    let mut expected = allow_if(json!([test(
+        "participant",
+        "isAnyOf",
+        json!([did, "did:web:b.example"])
+    )]));
+    expected["@id"] = json!(POLICY);
+    expected["prohibition"] = json!([{"action": "access", "constraint": [
+        test("participant", "eq", "did:web:c.example")]}]);
+    assert_eq!(body, expected);
+}
+
 #[tokio::test]
 async fn policies_are_managed_and_a_deleted_one_hides_its_datasets() {
     let issuer = Issuer::start().await;

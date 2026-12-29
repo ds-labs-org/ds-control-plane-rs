@@ -110,3 +110,18 @@ pub fn read(mut policy: Value, config: &RequestConfig) -> Result<WirePolicy, Str
     };
     ingest_policy_strict(&policy.to_string(), &known).map_err(|refused| refused.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use odrl_engine::ConflictStrategy;
+
+    /// Not ODRL's default, by which a policy that contradicts itself is void.
+    #[test]
+    fn a_prohibition_wins() {
+        let rule: Rule = serde_json::from_value(json!({"action": "use"})).unwrap();
+        let rules = std::slice::from_ref(&rule);
+        let policy = for_engine("urn:p", rules, rules, &config("urn:c", ["use"])).unwrap();
+        assert_eq!(policy.conflict, ConflictStrategy::Prohibit);
+    }
+}
