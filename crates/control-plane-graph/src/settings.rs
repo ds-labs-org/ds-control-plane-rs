@@ -10,11 +10,12 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use contreforts_oxdb::model::{Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term};
 use control_plane_core::catalog::{DataService, Dataset, Distribution};
 
+use crate::operations;
 use crate::policy::{read_offer, write_offer};
 use crate::runtime::Record;
 use crate::store::{ControlPlaneGraph, GraphError, Reader, Writer, iri, lookup_iri, readable};
@@ -104,17 +105,21 @@ fn read_dataset(r: &Reader<'_>, node: &NamedNode) -> Result<Record<Dataset>, Gra
             access_service: read_data_service(r, &service)?,
         });
     }
+    let mut properties: Map<String, Value> = r
+        .others(subject)?
+        .into_iter()
+        .map(|(property, value)| (property, Value::String(value)))
+        .collect();
+    if let Some(service) = operations::read(r, subject)? {
+        properties.insert(operations::relation(), service);
+    }
     Ok(Record {
         value: Dataset {
             id: node.as_str().to_string(),
             type_: "Dataset".to_string(),
             has_policy,
             distribution,
-            properties: r
-                .others(subject)?
-                .into_iter()
-                .map(|(property, value)| (property, Value::String(value)))
-                .collect(),
+            properties,
         },
         // Datasets stored before they were timestamped have no
         // `dcterms:modified`; they count as unchanged since the epoch rather
@@ -134,10 +139,10 @@ fn property<'a>(
     name: &str,
     value: &'a Value,
 ) -> Result<(NamedNode, &'a str), GraphError> {
-    let refused = |reason| GraphError::Property {
+    let refused = |reason: &str| GraphError::Property {
         node: dataset.id.clone(),
         property: name.to_string(),
-        reason,
+        reason: String::from(reason),
     };
     // `dct:title` is an IRI too, but not one anyone could resolve.
     let full = ["http://", "https://", "urn:"];
@@ -351,6 +356,10 @@ impl ControlPlaneGraph {
         for (name, value) in &dataset.properties {
             // As in the offers, these say nothing.
             if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+                continue;
+            }
+            if *name == operations::relation() {
+                operations::write(&mut w, &node, value)?;
                 continue;
             }
             let (name, text) = property(dataset, name, value)?;

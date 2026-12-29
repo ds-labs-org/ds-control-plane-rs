@@ -131,6 +131,105 @@ fn a_dataset_keeps_its_other_properties_until_it_is_replaced() {
     assert!(stored().is_empty());
 }
 
+fn described_service(dataset: &str, text: &str) -> serde_json::Value {
+    json!({
+        "@type": "http://www.w3.org/ns/dcat#DataService",
+        "http://www.w3.org/ns/dcat#servesDataset": { "@id": dataset },
+        "http://www.w3.org/ns/dcat#endpointDescription": {
+            "http://purl.org/dc/terms/conformsTo": { "@id": "https://spec.openapis.org/oas/v3.1.0" },
+            "https://w3id.org/gaia-x/2511#formalDescription": text,
+        },
+    })
+}
+
+#[test]
+fn a_dataset_describes_its_service_until_it_is_replaced() {
+    let (graph, s) = seeded();
+    let id = "urn:uuid:room";
+    let mut ds = dataset(id, &s);
+    let services = graph.store.len();
+    graph.put_dataset(&ds).unwrap();
+    let without = graph.store.len();
+    let mut put = |text: &str| {
+        let service = described_service(id, text);
+        ds.properties.insert(dcterms("relation"), service.clone());
+        graph.put_dataset(&ds).unwrap();
+        let stored = graph.dataset(id).unwrap().unwrap();
+        assert_eq!(stored.properties[&dcterms("relation")], service);
+        // The connector stays the service where a contract is negotiated.
+        let access = &stored.distribution[0].access_service;
+        assert_eq!(access.endpoint_url, s.dsp_base_url());
+    };
+    put("{\"openapi\":\"3.1.0\"}");
+    let with = graph.store.len();
+    put("{}");
+    assert_eq!(graph.store.len(), with, "the old one is still there");
+    ds.properties.clear();
+    graph.put_dataset(&ds).unwrap();
+    assert_eq!(graph.store.len(), without);
+    graph.remove_dataset(id).unwrap();
+    assert_eq!(graph.store.len(), services);
+}
+
+#[test]
+fn a_described_service_can_be_written_with_prefixes() {
+    let (graph, s) = seeded();
+    let mut ds = dataset("urn:uuid:room", &s);
+    let short = json!({
+        "@type": ["dcat:DataService"],
+        "dcat:servesDataset": { "@id": "urn:uuid:room" },
+        "dcat:endpointDescription": [{
+            "dct:conformsTo": { "@id": "https://spec.openapis.org/oas/v3.1.0" },
+            "https://w3id.org/gaia-x/2511#formalDescription": { "@value": "{}" },
+        }],
+    });
+    ds.properties.insert(dcterms("relation"), short);
+    graph.put_dataset(&ds).unwrap();
+    let stored = graph.dataset("urn:uuid:room").unwrap().unwrap().properties;
+    let full = described_service("urn:uuid:room", "{}");
+    assert_eq!(stored[&dcterms("relation")], full);
+}
+
+#[test]
+fn a_service_that_is_not_described_as_dcat_has_it_is_refused() {
+    let (graph, s) = seeded();
+    let id = "urn:uuid:room";
+    let ds = dataset(id, &s);
+    graph.put_dataset(&ds).unwrap();
+    let description = &dcat("endpointDescription");
+    let conforms = &dcterms("conformsTo");
+    let changes: [&dyn Fn(&mut serde_json::Value); 15] = [
+        &|v| *v = json!("a text"),
+        &|v| *v = json!([v.clone(), v.clone()]),
+        &|v| v["@type"] = "DataService".into(),
+        &|v| v["@type"] = json!([dcat("DataService"), dcat("Dataset")]),
+        &|v| drop(v.as_object_mut().unwrap().remove("@type")),
+        &|v| v[description]["@id"] = id.into(),
+        &|v| v["@context"] = "https://example.org/context".into(),
+        &|v| v["@id"] = "urn:uuid:another-record".into(),
+        &|v| v[dcat("servesDataset")] = json!({ "@id": "urn:uuid:another" }),
+        &|v| v[dcat("endpointURL")] = json!({ "@id": "https://example.org" }),
+        &|v| v["dcat:servesDataset"] = json!({ "@id": "urn:uuid:another" }),
+        &|v| v[description]["https://w3id.org/gaia-x/2511#formalDescription"] = json!(1),
+        // Its value is a resource.
+        &|v| v[description] = json!("{}"),
+        &|v| v[description][conforms] = json!({ "@id": "not an iri" }),
+        &|v| v[description]["title"] = json!("Lost in JSON-LD"),
+    ];
+    for change in changes {
+        let mut service = described_service(id, "{}");
+        change(&mut service);
+        let mut ds = ds.clone();
+        ds.properties.insert(dcterms("relation"), service.clone());
+        let refused = graph.put_dataset(&ds);
+        assert!(
+            matches!(&refused, Err(GraphError::Property { .. })),
+            "{service}: {refused:?}"
+        );
+    }
+    assert!(graph.dataset(id).unwrap().unwrap().properties.is_empty());
+}
+
 #[test]
 fn a_property_that_cannot_be_published_is_refused() {
     let (graph, s) = seeded();

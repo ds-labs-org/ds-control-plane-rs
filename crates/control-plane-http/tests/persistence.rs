@@ -312,6 +312,7 @@ async fn other_properties_are_published_as_they_were_stored() {
     use control_plane_graph::ControlPlaneGraph;
 
     const OPERATIONS: &str = "https://example.org/contreforts/operations";
+    const RELATION: &str = "http://purl.org/dc/terms/relation";
     let dir = tempfile::tempdir().unwrap();
     let start = || control_plane_http::build(config(dir.path(), "http://me.example"));
     drop(start().await.unwrap());
@@ -324,6 +325,15 @@ async fn other_properties_are_published_as_they_were_stored() {
     let document = serde_json::json!([{ "name": "matrix.notify", "inputSchema": schema }]);
     let text = document.to_string();
     let id = "urn:uuid:room";
+    // The service behind the dataset, as DCAT describes one.
+    let service = serde_json::json!({
+        "@type": "http://www.w3.org/ns/dcat#DataService",
+        "http://www.w3.org/ns/dcat#servesDataset": { "@id": id },
+        "http://www.w3.org/ns/dcat#endpointDescription": {
+            "http://purl.org/dc/terms/conformsTo": { "@id": "https://spec.openapis.org/oas/v3.1.0" },
+            "https://w3id.org/gaia-x/2511#formalDescription": text,
+        },
+    });
     {
         let graph = ControlPlaneGraph::open(dir.path()).unwrap();
         let mut dataset: Dataset = graph.datasets().unwrap().remove(0);
@@ -331,6 +341,7 @@ async fn other_properties_are_published_as_they_were_stored() {
         dataset
             .properties
             .insert(OPERATIONS.into(), text.clone().into());
+        dataset.properties.insert(RELATION.into(), service.clone());
         graph.put_dataset(&dataset).unwrap();
     }
 
@@ -347,15 +358,17 @@ async fn other_properties_are_published_as_they_were_stored() {
     for dataset in datasets {
         let published = dataset["@id"] == id;
         assert_eq!(dataset[OPERATIONS] == text.as_str(), published);
+        assert_eq!(dataset[RELATION] == service, published);
         assert_eq!(
             dataset.as_object().unwrap().len(),
-            4 + usize::from(published)
+            4 + 2 * usize::from(published)
         );
     }
     let path = format!("/dsp/2025-1/catalog/datasets/{id}");
     let (status, dataset) = call(&app.router, "GET", &path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(dataset[OPERATIONS] == text.as_str());
+    assert!(dataset[RELATION] == service);
     assert!(dataset["@context"].is_array());
 }
 
