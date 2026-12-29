@@ -276,7 +276,9 @@ here. The operands are:
 | `dateTime` | now | `lt`, `lteq`, `gt`, `gteq` |
 
 Anything else in a policy is refused with a 400, so that none is weaker than it
-reads. The only credentials known are those of `DCP_REQUIRED_SCOPES`, which every
+reads. So is an empty list, which could be taken for "no condition": leave
+`constraint` out to show a dataset to everyone. The answer gives every reason and
+its place, from the reader of `ds-odrl-engine-rs`. The only credentials known are those of `DCP_REQUIRED_SCOPES`, which every
 caller must have, and the optional ones below. A policy that tests another type
 is accepted, with a warning in the log.
 

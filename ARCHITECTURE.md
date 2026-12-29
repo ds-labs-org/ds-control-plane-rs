@@ -128,9 +128,9 @@ verifier: see "DCP authentication" below.
 
 - **Answer to an offer**: yes or no. The Provider agrees to an offer that the
   dataset publishes and whose conditions the caller meets (see "Which offers
-  the Provider agrees to"), and refuses any other. Offers whose terms the model cannot hold (a rule's
-  `duty`, `remedy` or `consequence`, a policy `profile`, a constraint's
-  `unit`, `rightOperandReference`, `dataType` or `status`) are refused
+  the Provider agrees to"), and refuses any other. Offers with a term that the model
+  cannot hold (anything but the three kinds of rules, their `action` and `constraint`,
+  and who offers it to whom) are refused
   with a 400 `ContractNegotiationError` rather than agreed without them,
   as are offers with neither a `permission` nor a `prohibition`, which
   the DSP Offer and Agreement schemas require. It never counter-offers and never terminates on its

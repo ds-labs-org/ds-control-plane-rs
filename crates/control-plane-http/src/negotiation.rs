@@ -16,7 +16,7 @@ use control_plane_core::negotiation::{
     NegotiationEventType, NegotiationState,
 };
 
-use control_plane_core::common::Offer;
+use control_plane_core::common::{Offer, lost_terms};
 use control_plane_graph::{ControlPlaneGraph, GraphError};
 
 use crate::access::{self, Caller};
@@ -74,49 +74,14 @@ pub(crate) fn invalid_offer(offer: &Offer) -> Option<String> {
     None
 }
 
-/// Offer, rule and constraint keys this bootstrap's model cannot hold:
-/// serde would drop them on parsing, and the Provider would then agree to
-/// a different, usually weaker, policy than the one offered (e.g. a
-/// permission without its duty).
-const UNREPRESENTABLE_OFFER_KEYS: &[&str] = &["profile"];
-const UNREPRESENTABLE_RULE_KEYS: &[&str] = &["duty", "remedy", "consequence", "constraints"];
-const UNREPRESENTABLE_CONSTRAINT_KEYS: &[&str] =
-    &["unit", "rightOperandReference", "dataType", "status"];
-
-/// The first of `keys` that `object` carries with something in it: an
-/// empty list or `null` loses nothing when dropped.
-fn present(object: &serde_json::Value, keys: &[&'static str]) -> Option<&'static str> {
-    keys.iter().copied().find(|key| match object.get(*key) {
-        None | Some(serde_json::Value::Null) => false,
-        Some(serde_json::Value::Array(items)) => !items.is_empty(),
-        Some(_) => true,
-    })
-}
-
-/// The first term of the raw `offer` this bootstrap cannot represent, if
-/// any. An empty list or `null` loses nothing and is let through (the TCK
-/// sends `constraints: []`).
-pub(crate) fn unrepresentable(offer: &serde_json::Value) -> Option<String> {
-    let refuse = |key: &str| Some(format!("an offer's `{key}` is not supported"));
-    if let Some(key) = present(offer, UNREPRESENTABLE_OFFER_KEYS) {
-        return refuse(key);
-    }
-    let rules = ["permission", "prohibition", "obligation"]
-        .into_iter()
-        .filter_map(|kind| offer.get(kind)?.as_array())
-        .flatten();
-    for rule in rules {
-        if let Some(key) = present(rule, UNREPRESENTABLE_RULE_KEYS) {
-            return refuse(key);
-        }
-        let constraints = rule.get("constraint").and_then(|c| c.as_array());
-        for constraint in constraints.into_iter().flatten() {
-            if let Some(key) = present(constraint, UNREPRESENTABLE_CONSTRAINT_KEYS) {
-                return refuse(key);
-            }
-        }
-    }
-    None
+/// The first term of the raw `policy`, an offer or an agreement of a
+/// counterparty, that this control plane can't hold. Without it, it would agree to
+/// another policy, usually a weaker one: a permission without its duty, say.
+///
+/// Who offers it to whom loses nothing (the TCK says both on an offer), nor does
+/// the date of an agreement, which [`control_plane_core::common::Agreement`] has.
+pub(crate) fn unrepresentable(policy: &serde_json::Value) -> Option<String> {
+    lost_terms(policy, &["assigner", "assignee", "timestamp"])
 }
 
 /// A `ContractRequestMessage` body, plus whether its raw `offer` carried

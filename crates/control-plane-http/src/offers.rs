@@ -15,13 +15,10 @@ use chrono::{DateTime, Utc};
 use control_plane_core::catalog::Dataset;
 use control_plane_core::common::{Agreement, Offer, Rule};
 use control_plane_core::consumer::{same_terms, term};
-use odrl_engine::wire::{WireActionDecl, WireNodeRef};
-use odrl_engine::{
-    Behaviour, ConflictStrategy, DutyMode, Request, RequestConfig, WireDecision, WirePolicy,
-    evaluate_request,
-};
+use odrl_engine::{Request, WireDecision, evaluate_request};
 
-use crate::conditions::{self, Caller, claims, constraint};
+use crate::conditions::{self, Caller, claims};
+use crate::policies::{config, for_engine, parent};
 
 /// The terms, constraint operands or duty actions, that are checked later.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,7 +30,10 @@ impl CheckedLater {
     pub fn parse(list: &str) -> Result<Self, String> {
         let names = list.split([',', ' ']).map(term).filter(|t| !t.is_empty());
         let terms: BTreeSet<String> = names.map(str::to_string).collect();
-        match terms.iter().find(|t| conditions::known(t)) {
+        match terms
+            .iter()
+            .find(|t| conditions::OPERANDS.contains(&t.as_str()))
+        {
             Some(judged) => Err(format!("'{judged}' is judged by the control plane itself")),
             None => Ok(Self(terms)),
         }
@@ -114,48 +114,36 @@ fn met(
     if let Some(duty) = obligations.iter().find(|o| !later.has(&o.action)) {
         return Err(Refusal::Unsupported(format!("the duty '{}'", duty.action)));
     }
-    let policy = WirePolicy {
-        id: dataset.to_string(),
-        kind: "Set".to_string(),
-        assigner: String::new(),
-        assignee: None,
-        // What is checked later is taken as met here.
-        permissions: permissions
-            .iter()
-            .map(|p| rule(p, true, caller, later).map(|(rule, _)| rule))
-            .collect::<Result<_, _>>()?,
-        // A prohibition that also depends on it is wholly checked later: it
-        // can't be said to apply now.
-        prohibitions: prohibitions
-            .iter()
-            .map(|p| rule(p, false, caller, later))
-            .filter_map(|p| match p {
-                Ok((_, true)) => None,
-                Ok((rule, false)) => Some(Ok(rule)),
-                Err(e) => Some(Err(e)),
-            })
-            .collect::<Result<_, _>>()?,
-        obligations: vec![],
-        conflict: ConflictStrategy::Prohibit,
-        inherit_from: None,
-        profile: vec![],
-    };
+    // What is checked later is taken as met here.
+    let permitted = permissions.iter().map(|p| judged(p, caller, later));
+    let permitted: Vec<Rule> = permitted.collect::<Result<_, _>>()?;
+    // A prohibition that also depends on it is wholly checked later: it can't be
+    // said to apply now.
+    let mut prohibited = Vec::new();
+    for prohibition in prohibitions {
+        let now = judged(prohibition, caller, later)?;
+        if now.constraint.len() == prohibition.constraint.len() {
+            prohibited.push(now);
+        } else {
+            // What is left of it has to be well written all the same.
+            now.constraint
+                .iter()
+                .try_for_each(|c| conditions::check(c, false))
+                .map_err(Refusal::Unsupported)?;
+        }
+    }
     let actions: BTreeSet<&str> = permissions.iter().map(|p| term(&p.action)).collect();
     let named = permissions.iter().chain(prohibitions);
     let named: BTreeSet<&str> = named.flat_map(|r| included_in(term(&r.action))).collect();
+    let profile = "https://ds42.org/ontologies/ds-control-plane-rs#offer-v1";
+    let config = config(profile, named);
+    let policy =
+        for_engine(dataset, &permitted, &prohibited, &config).map_err(Refusal::Unsupported)?;
     for action in actions {
         let answer = evaluate_request(&Request {
             dataset_id: dataset.to_string(),
             action: action.to_string(),
-            config: RequestConfig {
-                type_: "odrl:Profile".to_string(),
-                id: "https://ds42.org/ontologies/ds-control-plane-rs#offer-v1".to_string(),
-                actions: named.iter().map(|a| declared(a)).collect(),
-                duty_mode: DutyMode::Deny,
-                behaviour: Behaviour::Closed,
-                party_identity_claim: None,
-                agreement_assignee_claim: None,
-            },
+            config: config.clone(),
             policies: vec![policy.clone()],
             claims: claims(caller, now),
             asset_collections: vec![],
@@ -172,54 +160,27 @@ fn met(
     Ok(())
 }
 
-/// The action that ODRL includes `action` in: a prohibition of `use` is one of
-/// `read` too.
-fn parent(action: &str) -> Option<&'static str> {
-    match action {
-        "use" | "transfer" => None,
-        "sell" | "give" => Some("transfer"),
-        "display" => Some("play"),
-        "extract" => Some("reproduce"),
-        _ => Some("use"),
-    }
-}
-
 /// `action`, then every action it is included in, however far.
 fn included_in(action: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(action), |a| parent(a))
 }
 
-fn declared(action: &str) -> WireActionDecl {
-    WireActionDecl {
-        id: action.to_string(),
-        included_in: parent(action).map(|id| WireNodeRef { id: id.to_string() }),
-    }
-}
-
-/// `rule`, a permission if it `permits`, for the engine: without the constraints
-/// that are checked later, and whether it had any.
-fn rule(
-    rule: &Rule,
-    permits: bool,
-    caller: &Caller,
-    later: &CheckedLater,
-) -> Result<(odrl_engine::Rule, bool), Refusal> {
-    let (put_off, judged): (Vec<_>, Vec<_>) = rule
+/// `rule` without the constraints that are checked later.
+fn judged(rule: &Rule, caller: &Caller, later: &CheckedLater) -> Result<Rule, Refusal> {
+    let mut rule = rule.clone();
+    rule.constraint.retain(|c| !later.has(&c.left_operand));
+    let about_caller = |name: &str| conditions::about_caller(term(name));
+    match rule
         .constraint
         .iter()
-        .partition(|c| later.has(&c.left_operand));
-    let constraints = judged
-        .into_iter()
-        .map(|c| {
-            if caller.did.is_none() && conditions::about_caller(term(&c.left_operand)) {
-                let why = format!("'{}' without DCP: no caller is known", c.left_operand);
-                return Err(Refusal::Unsupported(why));
-            }
-            constraint(c, permits).map_err(Refusal::Unsupported)
-        })
-        .collect::<Result<_, _>>()?;
-    let rule = odrl_engine::Rule::new(term(&rule.action), constraints);
-    Ok((rule, !put_off.is_empty()))
+        .find(|c| about_caller(&c.left_operand))
+    {
+        Some(c) if caller.did.is_none() => {
+            let why = format!("'{}' without DCP: no caller is known", c.left_operand);
+            Err(Refusal::Unsupported(why))
+        }
+        _ => Ok(rule),
+    }
 }
 
 #[cfg(test)]
@@ -426,14 +387,28 @@ mod tests {
         for wrong in [
             when("dateTime", "eq", json!("2026-06-02T00:00:00Z")),
             when("dateTime", "lt", json!("tomorrow")),
-            // Dates the engine can't read, which it takes as a condition not met.
-            when("dateTime", "lt", json!("9999-12-31T23:59:59-05:00")),
-            when("dateTime", "gt", json!("0000-01-01T00:00:00+05:00")),
+            when("dateTime", "lt", json!("2030-01-01")),
+            // The engine can't read it, and would take it as a condition not met.
             when("dateTime", "lt", json!("2030-12-31T23:59:60Z")),
             when("participant", "like", json!("did:web:me")),
         ] {
             let terms = json!({"permission": [{"action": "use"}], "prohibition": [may("use", json!([wrong]))]});
             assert!(unsupported(judged(terms.clone(), &member(), "")), "{terms}");
+        }
+    }
+
+    /// In UTC, they are outside of the years 0 to 9999.
+    #[test]
+    fn a_date_at_either_end_counts() {
+        for (operator, date) in [
+            ("lt", "9999-12-31T23:59:59-05:00"),
+            ("gt", "0000-01-01T00:00:00+05:00"),
+        ] {
+            let always = json!([when("dateTime", operator, json!(date))]);
+            let terms =
+                json!({"permission": [{"action": "use"}], "prohibition": [may("use", always)]});
+            let answer = judged(terms, &member(), "");
+            assert_eq!(answer, Err(Refusal::NotMet), "{date}");
         }
     }
 
