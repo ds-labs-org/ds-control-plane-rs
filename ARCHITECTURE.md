@@ -128,9 +128,9 @@ verifier: see "DCP authentication" below.
 
 - **Answer to an offer**: yes or no. The Provider agrees to an offer that the
   dataset publishes and whose conditions the caller meets (see "Which offers
-  the Provider agrees to"), and refuses any other. Offers whose terms the model cannot hold (a rule's
-  `duty`, `remedy` or `consequence`, a policy `profile`, a constraint's
-  `unit`, `rightOperandReference`, `dataType` or `status`) are refused
+  the Provider agrees to"), and refuses any other. Offers with a term that the model
+  cannot hold (anything but the three kinds of rules, their `action` and `constraint`,
+  and who offers it to whom) are refused
   with a 400 `ContractNegotiationError` rather than agreed without them,
   as are offers with neither a `permission` nor a `prohibition`, which
   the DSP Offer and Agreement schemas require. It never counter-offers and never terminates on its
@@ -365,6 +365,11 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   So every operand of the profile is always given, and any other term is an
   error. It runs with `behaviour: closed`: open, a policy without a permission
   would allow.
+- **Read by the engine's own adapter** (2026-12-29, `policies.rs`), as the offers
+  are: `ingest_policy_strict` refuses what the engine would apply otherwise than it
+  is written. What this control plane adds is in `conditions.rs`. An access policy
+  may be written in any of JSON-LD's ways, such as those of the editor
+  `ds-prose-rs`; what is stored is what was read.
 - **An action of its own, `access`**: ODRL has none for being shown an asset.
   `read` and `use` would be rights to its data if the policy were ever taken for
   an offer. Tractus-X makes the same split.

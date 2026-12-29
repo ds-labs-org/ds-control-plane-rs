@@ -58,22 +58,25 @@ pub use policy::{from_json, sees, to_json, warn_of_unmet};
 #[cfg(feature = "catalog-access-policy")]
 mod policy {
     use chrono::{DateTime, Utc};
-    use control_plane_core::common::{Offer, Rule};
-    use odrl_engine::wire::{WireActionDecl, WireNodeRef};
+    use control_plane_core::common::{Constraint, Offer, Rule};
     use odrl_engine::{
-        Behaviour, DutyMode, Request, RequestConfig, WireDecision, WirePolicy, evaluate_request,
+        ConflictStrategy, Operator, Request, RequestConfig, WireDecision, WirePolicy,
+        evaluate_request,
     };
     use serde_json::{Value, json};
 
     use super::{Caller, ControlPlaneGraph, GraphError};
-    use crate::conditions::{CREDENTIAL, CREDENTIAL_TYPE, claims, constraint};
+    use crate::conditions::{CREDENTIAL, CREDENTIAL_TYPE, claims};
     use crate::negotiation::invalid_offer;
+    use crate::policies::{self, ACCESS, for_engine};
 
     /// The profile a policy is written in: its operands and its actions.
     const PROFILE: &str = "https://ds42.org/ontologies/ds-control-plane-rs#access-v1";
-    /// To be shown a dataset. Not `read` or `use`, which are rights to its
-    /// data: an access policy taken for an offer must grant nothing.
-    const ACTION: &str = "access";
+
+    /// Its action is included in `use`, as ODRL asks of any that a profile adds.
+    fn config() -> RequestConfig {
+        policies::config(PROFILE, [ACCESS])
+    }
 
     /// Whether `caller` sees `dataset`: not if there is none, or no policy,
     /// or one that can't be read or applied.
@@ -115,23 +118,8 @@ mod policy {
     ) -> Result<bool, String> {
         let answer = evaluate_request(&Request {
             dataset_id: dataset.to_string(),
-            action: ACTION.to_string(),
-            config: RequestConfig {
-                type_: "odrl:Profile".to_string(),
-                id: PROFILE.to_string(),
-                actions: vec![WireActionDecl {
-                    id: ACTION.to_string(),
-                    // As ODRL asks of every action a profile adds.
-                    included_in: Some(WireNodeRef {
-                        id: "use".to_string(),
-                    }),
-                }],
-                duty_mode: DutyMode::Deny,
-                // Open, a policy without a permission would allow.
-                behaviour: Behaviour::Closed,
-                party_identity_claim: None,
-                agreement_assignee_claim: None,
-            },
+            action: ACCESS.to_string(),
+            config: config(),
             policies: vec![to_engine(policy)?],
             claims: claims(caller, now),
             asset_collections: vec![],
@@ -154,72 +142,100 @@ mod policy {
         if !policy.obligation.is_empty() || policy.target.is_some() {
             return Err("an access policy has permissions and prohibitions only".to_string());
         }
-        let rules = |rules: &[Rule], permits| {
-            let rules = rules.iter().map(|r| rule(r, permits));
-            rules.collect::<Result<Vec<_>, _>>()
-        };
-        Ok(WirePolicy {
-            id: policy.id.clone(),
-            kind: "Set".to_string(),
-            assigner: String::new(),
-            assignee: None,
-            permissions: rules(&policy.permission, true)?,
-            prohibitions: rules(&policy.prohibition, false)?,
-            obligations: vec![],
-            conflict: odrl_engine::ConflictStrategy::Prohibit,
-            inherit_from: None,
-            profile: vec![],
-        })
+        for_engine(
+            &policy.id,
+            &policy.permission,
+            &policy.prohibition,
+            &config(),
+        )
     }
 
-    /// `rule` for the engine: a permission if it `permits`, else a prohibition.
-    fn rule(rule: &Rule, permits: bool) -> Result<odrl_engine::Rule, String> {
-        if rule.action != ACTION {
-            return Err(format!(
-                "the action of an access policy is '{ACTION}', not '{}'",
-                rule.action
-            ));
-        }
-        let constraints = rule.constraint.iter().map(|c| constraint(c, permits));
-        Ok(odrl_engine::Rule::new(
-            &rule.action,
-            constraints.collect::<Result<_, _>>()?,
-        ))
-    }
-
-    /// The policy `id` from the JSON it is written in. A term that isn't
-    /// known is refused: dropped, it would leave a wider policy.
+    /// The policy `id` from the JSON-LD it is written in. A term that isn't
+    /// known is refused: dropped, it would leave a wider policy. What is kept is
+    /// what the reader of the engine understood.
     pub fn from_json(id: &str, mut raw: Value) -> Result<Offer, String> {
-        only(
-            &raw,
-            "an access policy",
-            &["@context", "@id", "@type", "permission", "prohibition"],
-        )?;
-        for kind in ["permission", "prohibition"] {
-            for rule in list(&raw, kind)? {
-                only(rule, "a rule", &["action", "constraint"])?;
-                for constraint in list(rule, "constraint")? {
-                    only(
-                        constraint,
-                        "a constraint",
-                        &["leftOperand", "operator", "rightOperand"],
-                    )?;
-                }
-            }
+        if let Some(object) = raw.as_object_mut()
+            && !["@type", "type"]
+                .iter()
+                .any(|key| object.contains_key(*key))
+        {
+            object.insert("@type".to_string(), json!("Set"));
         }
-        if raw.get("@type").is_some_and(|t| t != "Set") {
+        if !only_texts(&raw) {
+            return Err("the values of an access policy are texts".to_string());
+        }
+        let read = policies::read(raw, &config())?;
+        if read.kind != "Set" {
             return Err("an access policy is of type Set".to_string());
         }
-        if raw.get("@id").is_some_and(|i| i != id) {
+        if !read.id.is_empty() && read.id != id {
             return Err("its @id is not the one in the path".to_string());
         }
-        raw["@id"] = json!(id);
-        let policy: Offer = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+        if !read.assigner.is_empty() || !read.obligations.is_empty() {
+            return Err("an access policy has permissions and prohibitions only".to_string());
+        }
+        if read.conflict == ConflictStrategy::Perm {
+            return Err("a prohibition wins in an access policy".to_string());
+        }
+        let held = |rules: Vec<_>| rules.into_iter().map(held).collect::<Result<_, _>>();
+        let policy = Offer {
+            id: id.to_string(),
+            type_: "Set".to_string(),
+            target: None,
+            permission: held(read.permissions)?,
+            prohibition: held(read.prohibitions)?,
+            obligation: vec![],
+        };
         if let Some(why) = invalid_offer(&policy) {
             return Err(why);
         }
         to_engine(&policy)?;
         Ok(policy)
+    }
+
+    fn only_texts(value: &Value) -> bool {
+        match value {
+            Value::Bool(_) | Value::Number(_) => false,
+            Value::Array(items) => items.iter().all(only_texts),
+            Value::Object(object) => object.values().all(only_texts),
+            Value::Null | Value::String(_) => true,
+        }
+    }
+
+    /// `rule` as it is stored: an action and plain conditions, nothing else.
+    fn held(rule: odrl_engine::Rule) -> Result<Rule, String> {
+        if rule != odrl_engine::Rule::new(&rule.action, rule.constraints.clone()) {
+            return Err("a rule has an action and constraints only".to_string());
+        }
+        let constraint = |c: &odrl_engine::Constraint| {
+            if *c != odrl_engine::Constraint::new(&c.left_operand, c.operator, &c.right_operand) {
+                return Err("a constraint can't be made of others".to_string());
+            }
+            let list = [Operator::IsAnyOf, Operator::IsAllOf, Operator::IsNoneOf];
+            // The engine has a list as one text; no value has a comma.
+            let right = if list.contains(&c.operator) {
+                json!(c.right_operand.split(',').collect::<Vec<_>>())
+            } else {
+                json!(c.right_operand)
+            };
+            Ok(Constraint {
+                left_operand: c.left_operand.clone(),
+                operator: name(c.operator)?,
+                right_operand: right,
+            })
+        };
+        Ok(Rule {
+            constraint: rule
+                .constraints
+                .iter()
+                .map(constraint)
+                .collect::<Result<_, _>>()?,
+            action: rule.action,
+        })
+    }
+
+    fn name(operator: Operator) -> Result<String, String> {
+        serde_json::from_value(json!(operator)).map_err(|e| e.to_string())
     }
 
     /// Logs what in `policies` can't be applied, or can't be met because no
@@ -259,24 +275,6 @@ mod policy {
         let mut json = json!(policy);
         json["@type"] = json!("Set");
         json
-    }
-
-    fn only(value: &Value, what: &str, keys: &[&str]) -> Result<(), String> {
-        let object = value
-            .as_object()
-            .ok_or_else(|| format!("{what} must be an object"))?;
-        match object.keys().find(|key| !keys.contains(&key.as_str())) {
-            Some(key) => Err(format!("{what} can't have '{key}'")),
-            None => Ok(()),
-        }
-    }
-
-    fn list<'a>(object: &'a Value, key: &str) -> Result<&'a [Value], String> {
-        match object.get(key) {
-            None => Ok(&[]),
-            Some(Value::Array(items)) => Ok(items),
-            Some(_) => Err(format!("'{key}' must be a list")),
-        }
     }
 
     #[cfg(test)]

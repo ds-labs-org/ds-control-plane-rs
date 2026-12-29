@@ -2,11 +2,11 @@
 //! ([`crate::access`]) and for the offers ([`crate::offers`]).
 //! `ds-odrl-engine-rs` decides; this gives it what it compares.
 
-use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use control_plane_core::common::Constraint;
 use control_plane_core::consumer::term;
 use control_plane_dcp::VerifiedCredential;
-use odrl_engine::{ClaimValue, Claims, Operator};
+use odrl_engine::{ClaimValue, Claims};
 use serde_json::Value;
 
 /// The caller's DID.
@@ -19,15 +19,19 @@ pub const CREDENTIAL_ISSUER: &str = "credentialIssuer";
 pub const CREDENTIAL: &str = "credential";
 pub const DATE_TIME: &str = "dateTime";
 
-/// Whether [`constraint`] knows the operand `name`.
-pub fn known(name: &str) -> bool {
-    name == DATE_TIME || about_caller(name)
-}
+/// Every operand there is.
+pub const OPERANDS: [&str; 5] = [
+    PARTICIPANT,
+    CREDENTIAL_TYPE,
+    CREDENTIAL_ISSUER,
+    CREDENTIAL,
+    DATE_TIME,
+];
 
 /// Whether the operand `name` says something of the caller, which is unknown
 /// with DCP off.
 pub fn about_caller(name: &str) -> bool {
-    [PARTICIPANT, CREDENTIAL_TYPE, CREDENTIAL_ISSUER, CREDENTIAL].contains(&name)
+    name != DATE_TIME && OPERANDS.contains(&name)
 }
 
 /// Who asks: what DCP verified, or nothing with DCP off.
@@ -78,33 +82,31 @@ pub fn claims(caller: &Caller, now: DateTime<Utc>) -> Claims {
                 .collect::<Vec<_>>()
                 .into(),
         ),
-        (DATE_TIME, utc(now).into()),
+        (
+            DATE_TIME,
+            now.to_rfc3339_opts(SecondsFormat::Secs, true).into(),
+        ),
     ]
     .into_iter()
     .map(|(operand, value)| (operand.to_string(), value))
     .collect()
 }
 
-fn utc(date: DateTime<Utc>) -> String {
-    date.to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
-/// Whether the engine reads `date` once written by [`utc`]: it takes one it
-/// can't as a condition that isn't met, which would undo a prohibition.
-fn readable(date: DateTime<Utc>) -> bool {
-    let leap_second = date.nanosecond() >= 1_000_000_000;
-    (0..=9999).contains(&date.year()) && !leap_second
-}
-
-/// `c` for the engine, in a permission if it `permits`, else in a prohibition;
-/// or why it can't be judged as written.
-pub fn constraint(c: &Constraint, permits: bool) -> Result<odrl_engine::Constraint, String> {
-    let (operand, right) = (term(&c.left_operand), &c.right_operand);
+/// Whether `c` can be a condition of a permission if it `permits`, else of a
+/// prohibition; or why not. Only what this control plane asks: the reader of the
+/// engine refuses what the engine can't judge ([`crate::policies`]).
+pub fn check(c: &Constraint, permits: bool) -> Result<(), String> {
+    let (operand, operator) = (term(&c.left_operand), term(&c.operator));
+    let right = &c.right_operand;
     let refuse = |why: &str| Err(format!("{operand} {} {right}: {why}", c.operator));
+    if !OPERANDS.contains(&operand) {
+        let there_are = OPERANDS.join(", ");
+        return refuse(&format!("no such operand; there are {there_are}"));
+    }
     // A caller chooses which credentials it shows, so lacking one proves
     // nothing: no rule may be to the advantage of who lacks it.
-    let on_credentials = [CREDENTIAL, CREDENTIAL_TYPE, CREDENTIAL_ISSUER].contains(&operand);
-    let negative = ["neq", "isNoneOf"].contains(&term(&c.operator));
+    let on_credentials = about_caller(operand) && operand != PARTICIPANT;
+    let negative = ["neq", "isNoneOf"].contains(&operator);
     if on_credentials && negative == permits {
         return refuse(if permits {
             "a caller may leave a credential out, so a permission can't ask that it has none (neq, isNoneOf)"
@@ -112,50 +114,27 @@ pub fn constraint(c: &Constraint, permits: bool) -> Result<odrl_engine::Constrai
             "a caller may leave a credential out, so a prohibition can only be on not having it (neq, isNoneOf)"
         });
     }
-    let (operator, right) = match operand {
-        DATE_TIME => {
-            let operator = match term(&c.operator) {
-                "lt" => Operator::Lt,
-                "lteq" => Operator::Lteq,
-                "gt" => Operator::Gt,
-                "gteq" => Operator::Gteq,
-                _ => return refuse("a date is compared with lt, lteq, gt or gteq"),
-            };
-            match right.as_str().map(DateTime::parse_from_rfc3339) {
-                Some(Ok(date)) if readable(date.to_utc()) => (operator, utc(date.to_utc())),
-                _ => {
-                    return refuse(
-                        "not a date and time with its offset (RFC 3339), of the years 0 to 9999",
-                    );
-                }
-            }
-        }
-        PARTICIPANT | CREDENTIAL_TYPE | CREDENTIAL_ISSUER | CREDENTIAL => {
-            let (operator, list) = match term(&c.operator) {
-                "eq" => (Operator::Eq, false),
-                "neq" => (Operator::Neq, false),
-                "isAnyOf" => (Operator::IsAnyOf, true),
-                "isAllOf" => (Operator::IsAllOf, true),
-                "isNoneOf" => (Operator::IsNoneOf, true),
-                _ => return refuse("use eq, neq, isAnyOf, isAllOf or isNoneOf"),
-            };
-            let values: Option<Vec<&str>> = match right {
-                Value::Array(values) if list => values.iter().map(Value::as_str).collect(),
-                single => single.as_str().map(|v| vec![v]),
-            };
-            match values {
-                // The engine takes a list as text, separated by commas.
-                Some(v) if !v.is_empty() && v.iter().all(|v| valid(v)) => (operator, v.join(",")),
-                _ => return refuse("not a text without commas, or a list of them"),
-            }
-        }
-        _ => {
-            return refuse(&format!(
-                "no such operand; there are {PARTICIPANT}, {CREDENTIAL_TYPE}, {CREDENTIAL_ISSUER}, {CREDENTIAL} and {DATE_TIME}"
-            ));
-        }
+    let values: Vec<Option<&str>> = match right {
+        Value::Array(values) => values.iter().map(Value::as_str).collect(),
+        single => vec![single.as_str()],
     };
-    Ok(odrl_engine::Constraint::new(operand, operator, right))
+    if operand == DATE_TIME {
+        if !["lt", "lteq", "gt", "gteq"].contains(&operator) {
+            return refuse("a date is compared with lt, lteq, gt or gteq");
+        }
+        let dated = |v: &Option<&str>| v.is_some_and(|v| DateTime::parse_from_rfc3339(v).is_ok());
+        if !values.iter().all(dated) {
+            return refuse("not a date and time with its offset (RFC 3339)");
+        }
+    } else {
+        if !["eq", "neq", "isAnyOf", "isAllOf", "isNoneOf"].contains(&operator) {
+            return refuse("use eq, neq, isAnyOf, isAllOf or isNoneOf");
+        }
+        if !values.iter().all(|v| v.is_some_and(valid)) {
+            return refuse("not a text without commas, or a list of them");
+        }
+    }
+    Ok(())
 }
 
 fn valid(value: &str) -> bool {

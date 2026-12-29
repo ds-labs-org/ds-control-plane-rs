@@ -169,11 +169,9 @@ impl ControlPlaneConnector {
 /// can't hold. It would be left out, and the offer published would then be
 /// another one, often wider: open to all instead of its `assignee`, say.
 fn lost_terms(id: &str, fields: &Value) -> Option<String> {
-    let offers = fields.get("hasPolicy").into_iter().flat_map(items);
-    for offer in offers {
-        let kinds = ["permission", "prohibition", "obligation"];
-        let held = ["@id", "@type", "target"].iter().chain(&kinds);
-        if let Some(why) = lost(offer, "an offer", held) {
+    let offers = fields.get("hasPolicy").and_then(Value::as_array);
+    for offer in offers.into_iter().flatten() {
+        if let Some(why) = control_plane_core::common::lost_terms(offer, &[]) {
             return Some(why);
         }
         if let Some(target) = offer.get("target").filter(|t| !t.is_null())
@@ -181,35 +179,8 @@ fn lost_terms(id: &str, fields: &Value) -> Option<String> {
         {
             return Some(format!("an offer of '{id}' can't have the target {target}"));
         }
-        for rule in kinds.iter().filter_map(|k| offer.get(k)).flat_map(items) {
-            let why = lost(rule, "a rule", &["@type", "action", "constraint"]);
-            let constraints = rule.get("constraint").into_iter().flat_map(items);
-            let held = ["@type", "leftOperand", "operator", "rightOperand"];
-            let mut whys = constraints.filter_map(|c| lost(c, "a constraint", &held));
-            if let Some(why) = why.or_else(|| whys.next()) {
-                return Some(why);
-            }
-        }
     }
     None
-}
-
-fn items(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
-}
-
-/// Why `object`, which is `what`, would lose something if only `held` were kept.
-/// `null` and an empty list say nothing.
-fn lost<'a>(
-    object: &Value,
-    what: &str,
-    held: impl IntoIterator<Item = &'a &'a str>,
-) -> Option<String> {
-    let held: Vec<&str> = held.into_iter().copied().collect();
-    let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
-    let mut fields = object.as_object()?.iter();
-    let (key, _) = fields.find(|(key, value)| !held.contains(&key.as_str()) && !empty(value))?;
-    Some(format!("{what} can't have '{key}'"))
 }
 
 #[async_trait::async_trait]

@@ -5,6 +5,7 @@
 //! [Lower Level Type Definitions](https://eclipse-dataspace-protocol-base.github.io/DataspaceProtocol/HEAD/#lower-level-type-definitions).
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The `2025-1` Dataspace Protocol JSON-LD context, as used verbatim by
 /// every example message in the spec's own `artifacts/` fixtures (e.g.
@@ -84,6 +85,46 @@ pub struct Offer {
     pub prohibition: Vec<Rule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub obligation: Vec<Rule>,
+}
+
+/// The first term of `policy`, an offer or an agreement as it was written, that
+/// [`Offer`] and [`Agreement`] can't hold: reading it into them would leave
+/// another policy, often a wider one. `also` names the other properties of the
+/// policy that the reader keeps, or can do without. `null` and an empty list say
+/// nothing, and are let through.
+pub fn lost_terms(policy: &Value, also: &[&str]) -> Option<String> {
+    let kinds = ["permission", "prohibition", "obligation"];
+    let held = ["@id", "@type", "target"].iter().chain(&kinds).chain(also);
+    if let Some(why) = lost(policy, "an offer", held) {
+        return Some(why);
+    }
+    for rule in kinds.iter().filter_map(|k| policy.get(k)).flat_map(items) {
+        let why = lost(rule, "a rule", &["@type", "action", "constraint"]);
+        let constraints = rule.get("constraint").into_iter().flat_map(items);
+        let held = ["@type", "leftOperand", "operator", "rightOperand"];
+        let mut whys = constraints.filter_map(|c| lost(c, "a constraint", &held));
+        if let Some(why) = why.or_else(|| whys.next()) {
+            return Some(why);
+        }
+    }
+    None
+}
+
+fn items(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+/// Why `object`, which is `what`, would lose something if only `held` were kept.
+fn lost<'a>(
+    object: &Value,
+    what: &str,
+    held: impl IntoIterator<Item = &'a &'a str>,
+) -> Option<String> {
+    let held: Vec<&str> = held.into_iter().copied().collect();
+    let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+    let mut fields = object.as_object()?.iter();
+    let (key, _) = fields.find(|(key, value)| !held.contains(&key.as_str()) && !empty(value))?;
+    Some(format!("{what} can't have '{key}'"))
 }
 
 fn agreement_type() -> String {

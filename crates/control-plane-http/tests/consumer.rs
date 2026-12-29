@@ -787,11 +787,14 @@ async fn unusable_requests_are_refused() {
     no_target.as_object_mut().unwrap().remove("target");
     let mut with_duty = offer("use");
     with_duty["permission"][0]["duty"] = json!([{"action": "delete"}]);
+    let mut misspelt = offer("use");
+    misspelt["prohibitions"] = json!([{"action": "distribute"}]);
     for (address, offer) in [
         ("ftp://p.example", offer("use")),
         ("not a url", offer("use")),
         ("http://p.example", no_target),
         ("http://p.example", with_duty),
+        ("http://p.example", misspelt),
     ] {
         let body = json!({"providerId": "p", "providerAddress": address, "offer": offer});
         let (status, body) = consumer.ask(Method::POST, "/negotiations", body).await;

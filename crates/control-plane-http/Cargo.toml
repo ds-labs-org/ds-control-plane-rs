@@ -36,6 +36,7 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { workspace = true }
 odrl-engine = { workspace = true }
+dsp-odrl-adapter = { workspace = true }
 contreforts-config = { workspace = true }
 contreforts-declaration = { path = "../../vendor/contreforts-core/declaration" }
 chrono = { workspace = true }
