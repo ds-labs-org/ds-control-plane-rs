@@ -730,7 +730,7 @@ async fn a_plain_http_data_plane_needs_the_insecure_setting() {
 async fn reopened(config: Config) -> control_plane_http::App {
     for _ in 0..200 {
         match control_plane_http::build(config.clone()).await {
-            Err(e) if e.to_string().contains("already opened") => {
+            Err(e) if e.to_string().contains("already open") => {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             app => return app.unwrap(),
