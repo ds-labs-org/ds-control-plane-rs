@@ -97,7 +97,8 @@ pub struct Dataset {
     pub has_policy: Vec<Offer>,
     pub distribution: Vec<Distribution>,
     /// What else the dataset says of itself, in vocabularies other than the
-    /// catalog's, such as the operations of a data plane. DCAT allows it.
+    /// catalog's. DCAT allows it. The service behind it is here too, as its
+    /// `dcterms:relation`, with the operations of a data plane.
     /// `control-plane-graph` says which ones can be published.
     #[serde(flatten)]
     pub properties: Map<String, Value>,

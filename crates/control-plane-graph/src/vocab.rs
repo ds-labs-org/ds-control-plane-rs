@@ -21,6 +21,10 @@ pub const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 /// term, and `order`.
 pub const DSCP: &str = "https://ds42.org/ontologies/ds-control-plane-rs#";
 
+/// Gaia-X, release 2511: "the formal description (e.g. openAPI Description) of the endpoint", as a
+/// text.
+pub const FORMAL_DESCRIPTION: &str = "https://w3id.org/gaia-x/2511#formalDescription";
+
 /// The vocabularies whose terms this store writes itself, or would have to
 /// write otherwise than as text. See [`is_ours`].
 pub const OURS: &[&str] = &[

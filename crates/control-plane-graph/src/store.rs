@@ -53,7 +53,7 @@ pub enum GraphError {
     Property {
         node: String,
         property: String,
-        reason: &'static str,
+        reason: String,
     },
     #[error("stored record {node} has an unreadable <{property}>: {value}")]
     Invalid {

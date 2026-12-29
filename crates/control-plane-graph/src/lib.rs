@@ -10,6 +10,7 @@
 mod access;
 mod consumer;
 mod data_planes;
+mod operations;
 mod policy;
 mod runtime;
 mod settings;

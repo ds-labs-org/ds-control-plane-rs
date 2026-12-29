@@ -145,13 +145,25 @@ verifier: see "DCP authentication" below.
   DCP on, the `assignee` is the authenticated DID and only that
   participant can use it (see "DCP authentication").
 - **Other properties of a dataset** (2026-12-29): a dataset can say more of
-  itself, such as the operations of its data plane, in a vocabulary that isn't
+  itself in a vocabulary that isn't
   the catalog's. DCAT allows such properties. They are stored as text on the
   dataset's node and published as they are. The name must be a full IRI
   (`http`, `https` or `urn`) and the value a text, because JSON-LD drops or
   changes the rest. A term of DCAT, Dublin Core, ODRL, RDF, DSP or this
   project's own vocabulary is refused: `dscp:accessPolicy` would change who
   sees the dataset. What can't be published is refused, not dropped.
+- **The service behind a dataset** (2026-12-29): what a data plane offers is
+  described as DCAT has it. The dataset has a `dcterms:relation` to a
+  `dcat:DataService`, which says `dcat:servesDataset` this dataset and has a
+  `dcat:endpointDescription`. That is a resource, not a text: it has a
+  `dcterms:conformsTo` (the version of OpenAPI) and the text itself in Gaia-X's
+  `formalDescription`. This isn't the `accessService` of a distribution. The
+  Dataspace Protocol keeps that one for the endpoint where a contract is
+  negotiated, and every dataset of the connector shares it. The service has no
+  `endpointURL`: a consumer gets the address with its access. It is parsed by
+  the JSON-LD parser of Oxigraph, so any spelling with full IRIs or the
+  prefixes `dcat`, `dct` and `dcterms` is accepted, and published with full
+  IRIs. A service with anything more or less is refused.
 - **Catalog seeding**: a fresh settings graph is seeded with exactly one
   dataset id (`urn:uuid:control-plane-rs-seed-dataset`); more can be added
   only through the Contreforts connector (the management API is for the
