@@ -365,6 +365,11 @@ asks and applies the answer, and everything but "allow" hides the dataset.
   So every operand of the profile is always given, and any other term is an
   error. It runs with `behaviour: closed`: open, a policy without a permission
   would allow.
+- **Read by the engine's own adapter** (2026-12-29, `policies.rs`), as the offers
+  are: `ingest_policy_strict` refuses what the engine would apply otherwise than it
+  is written. What this control plane adds is in `conditions.rs`. An access policy
+  may be written in any of JSON-LD's ways, such as those of the editor
+  `ds-prose-rs`; what is stored is what was read.
 - **An action of its own, `access`**: ODRL has none for being shown an asset.
   `read` and `use` would be rights to its data if the policy were ever taken for
   an offer. Tractus-X makes the same split.

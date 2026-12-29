@@ -58,8 +58,11 @@ pub use policy::{from_json, sees, to_json, warn_of_unmet};
 #[cfg(feature = "catalog-access-policy")]
 mod policy {
     use chrono::{DateTime, Utc};
-    use control_plane_core::common::{Offer, lost_terms};
-    use odrl_engine::{Request, RequestConfig, WireDecision, WirePolicy, evaluate_request};
+    use control_plane_core::common::{Constraint, Offer, Rule};
+    use odrl_engine::{
+        ConflictStrategy, Operator, Request, RequestConfig, WireDecision, WirePolicy,
+        evaluate_request,
+    };
     use serde_json::{Value, json};
 
     use super::{Caller, ControlPlaneGraph, GraphError};
@@ -147,31 +150,92 @@ mod policy {
         )
     }
 
-    /// The policy `id` from the JSON it is written in. A term that isn't
-    /// known is refused: dropped, it would leave a wider policy.
+    /// The policy `id` from the JSON-LD it is written in. A term that isn't
+    /// known is refused: dropped, it would leave a wider policy. What is kept is
+    /// what the reader of the engine understood.
     pub fn from_json(id: &str, mut raw: Value) -> Result<Offer, String> {
-        if !raw.is_object() {
-            return Err("an access policy is an object".to_string());
+        if let Some(object) = raw.as_object_mut()
+            && !["@type", "type"]
+                .iter()
+                .any(|key| object.contains_key(*key))
+        {
+            object.insert("@type".to_string(), json!("Set"));
         }
-        let kind = raw["@type"].take();
-        if ![Value::Null, json!("Set")].contains(&kind) {
+        if !only_texts(&raw) {
+            return Err("the values of an access policy are texts".to_string());
+        }
+        let read = policies::read(raw, &config())?;
+        if read.kind != "Set" {
             return Err("an access policy is of type Set".to_string());
         }
-        raw["@type"] = json!("Set");
-        if raw.get("@id").is_some_and(|i| i != id) {
+        if !read.id.is_empty() && read.id != id {
             return Err("its @id is not the one in the path".to_string());
         }
-        raw["@id"] = json!(id);
-        policies::read(raw.clone(), &config())?;
-        if let Some(why) = lost_terms(&raw, &["@context"]) {
-            return Err(why);
+        if !read.assigner.is_empty() || !read.obligations.is_empty() {
+            return Err("an access policy has permissions and prohibitions only".to_string());
         }
-        let policy: Offer = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+        if read.conflict == ConflictStrategy::Perm {
+            return Err("a prohibition wins in an access policy".to_string());
+        }
+        let held = |rules: Vec<_>| rules.into_iter().map(held).collect::<Result<_, _>>();
+        let policy = Offer {
+            id: id.to_string(),
+            type_: "Set".to_string(),
+            target: None,
+            permission: held(read.permissions)?,
+            prohibition: held(read.prohibitions)?,
+            obligation: vec![],
+        };
         if let Some(why) = invalid_offer(&policy) {
             return Err(why);
         }
         to_engine(&policy)?;
         Ok(policy)
+    }
+
+    fn only_texts(value: &Value) -> bool {
+        match value {
+            Value::Bool(_) | Value::Number(_) => false,
+            Value::Array(items) => items.iter().all(only_texts),
+            Value::Object(object) => object.values().all(only_texts),
+            Value::Null | Value::String(_) => true,
+        }
+    }
+
+    /// `rule` as it is stored: an action and plain conditions, nothing else.
+    fn held(rule: odrl_engine::Rule) -> Result<Rule, String> {
+        if rule != odrl_engine::Rule::new(&rule.action, rule.constraints.clone()) {
+            return Err("a rule has an action and constraints only".to_string());
+        }
+        let constraint = |c: &odrl_engine::Constraint| {
+            if *c != odrl_engine::Constraint::new(&c.left_operand, c.operator, &c.right_operand) {
+                return Err("a constraint can't be made of others".to_string());
+            }
+            let list = [Operator::IsAnyOf, Operator::IsAllOf, Operator::IsNoneOf];
+            // The engine has a list as one text; no value has a comma.
+            let right = if list.contains(&c.operator) {
+                json!(c.right_operand.split(',').collect::<Vec<_>>())
+            } else {
+                json!(c.right_operand)
+            };
+            Ok(Constraint {
+                left_operand: c.left_operand.clone(),
+                operator: name(c.operator)?,
+                right_operand: right,
+            })
+        };
+        Ok(Rule {
+            constraint: rule
+                .constraints
+                .iter()
+                .map(constraint)
+                .collect::<Result<_, _>>()?,
+            action: rule.action,
+        })
+    }
+
+    fn name(operator: Operator) -> Result<String, String> {
+        serde_json::from_value(json!(operator)).map_err(|e| e.to_string())
     }
 
     /// Logs what in `policies` can't be applied, or can't be met because no

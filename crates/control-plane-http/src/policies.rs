@@ -6,7 +6,7 @@ use control_plane_core::common::Rule;
 use control_plane_core::consumer::term;
 use dsp_odrl_adapter::{Known, ingest_policy_strict};
 use odrl_engine::wire::{WireActionDecl, WireNodeRef};
-use odrl_engine::{Behaviour, DutyMode, RequestConfig, WirePolicy};
+use odrl_engine::{Behaviour, ConflictStrategy, DutyMode, RequestConfig, WirePolicy};
 use serde_json::{Map, Value, json};
 
 use crate::conditions::{self, OPERANDS};
@@ -74,6 +74,8 @@ pub fn for_engine(
     });
     let mut policy = read(policy, config)?;
     policy.id = id.to_string();
+    // ODRL's default would make a policy that contradicts itself void.
+    policy.conflict = ConflictStrategy::Prohibit;
     Ok(policy)
 }
 
@@ -114,7 +116,6 @@ pub fn read(mut policy: Value, config: &RequestConfig) -> Result<WirePolicy, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use odrl_engine::ConflictStrategy;
 
     /// Not ODRL's default, by which a policy that contradicts itself is void.
     #[test]
