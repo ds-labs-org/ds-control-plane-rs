@@ -443,6 +443,12 @@ async fn an_offer_with_terms_the_provider_cannot_hold_is_refused_not_weakened() 
         ),
         ("/offer/permission/0/remedy", json!([{"action": "delete"}])),
         ("/offer/profile", json!("urn:profile")),
+        // Under another name, a prohibition or a condition would be lost.
+        ("/offer/prohibitions", json!([{"action": "distribute"}])),
+        ("/offer/odrl:prohibition", json!([{"action": "distribute"}])),
+        ("/offer/inheritFrom", json!("urn:policy")),
+        ("/offer/permission/0/assignee", json!("urn:somebody")),
+        ("/offer/permission/0/odrl:constraint", json!([{}])),
         (
             "/offer/permission/0/constraint",
             json!([{"leftOperand": "count", "operator": "lteq", "rightOperand": 5, "unit": "urn:unit"}]),

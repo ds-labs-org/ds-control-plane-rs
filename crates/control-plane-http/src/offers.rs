@@ -437,6 +437,29 @@ mod tests {
         }
     }
 
+    /// Connectors write one value in several ways once they have read it.
+    #[test]
+    fn a_list_of_one_value_is_that_value() {
+        let me =
+            |right| json!({"permission": [may("use", json!([when("participant", "eq", right)]))]});
+        assert_eq!(judged(me(json!(["did:web:me"])), &member(), ""), Ok(()));
+        let two = me(json!(["did:web:me", "did:web:other"]));
+        assert!(unsupported(judged(two, &member(), "")));
+    }
+
+    /// An action of a profile, under its bare name or its IRI.
+    #[test]
+    fn any_action_can_be_offered() {
+        for action in ["start", "https://example.org/actions#start"] {
+            let free = json!({"permission": [{"action": action}]});
+            assert_eq!(judged(free.clone(), &member(), ""), Ok(()), "{action}");
+            let mut forbidden = free;
+            forbidden["prohibition"] = json!([{"action": "use"}]);
+            let answer = judged(forbidden, &member(), "");
+            assert_eq!(answer, Err(Refusal::NotMet), "{action}");
+        }
+    }
+
     /// A caller can always leave a credential out.
     #[test]
     fn no_rule_favours_who_lacks_a_credential() {

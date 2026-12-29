@@ -45,7 +45,12 @@ pub fn show_seed_dataset(graph: &control_plane_graph::ControlPlaneGraph) {
 
 /// The policy that lets a caller see a dataset if it meets `constraint`.
 pub fn allow_if(constraint: Value) -> Value {
-    json!({"@type": "Set", "permission": [{"action": "access", "constraint": constraint}]})
+    let mut policy = json!({"@type": "Set", "permission": [{"action": "access"}]});
+    // An empty list is refused.
+    if constraint != json!([]) {
+        policy["permission"][0]["constraint"] = constraint;
+    }
+    policy
 }
 
 pub fn test(operand: &str, operator: &str, right: impl Into<Value>) -> Value {
@@ -308,8 +313,17 @@ async fn a_policy_that_cannot_be_applied_as_written_is_refused() {
         ),
         ("not text", allow_if(json!([test("participant", "eq", 1)]))),
         (
-            "a list for one value",
-            allow_if(json!([test("participant", "eq", json!([did]))])),
+            "several values to compare with one",
+            allow_if(json!([test("participant", "eq", json!([did, did]))])),
+        ),
+        // It would show the dataset to everyone.
+        ("an empty list of conditions", rule("constraint", json!([]))),
+        ("a null", with("prohibition", json!(null))),
+        ("an assigner", with("assigner", json!(did))),
+        ("a way to settle conflicts", with("conflict", json!("perm"))),
+        (
+            "a context where a word means another",
+            with("@context", json!({"prohibition": "odrl:permission"})),
         ),
         (
             "an empty list",
@@ -399,10 +413,6 @@ async fn policies_are_managed_and_a_deleted_one_hides_its_datasets() {
     assert_eq!(status, 200);
     let mut expected = allow_if(json!([]));
     expected["@id"] = json!(POLICY);
-    expected["permission"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("constraint");
     assert_eq!(stored, expected);
     let (_, all) = manage(&cp, "GET", "/access-policies", json!({})).await;
     let all = all.as_array().unwrap().clone();
