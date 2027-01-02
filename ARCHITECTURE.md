@@ -205,9 +205,9 @@ as a verifier, and interoperates with
 as the Consumer's Credential Service. The verifier lives in
 `crates/control-plane-dcp` (no axum), ported from the hub's `auth.rs`,
 `outbound.rs`, `validation.rs` and `SeenJtiCache`, on `ds-dcp-core-rs`
-pinned at the hub's rev (`78ef8d0`). `ds-dcp-core-rs` brings `p256` 0.13
-and so `sha2`/`digest` 0.10, next to `spareval`'s 0.11, which
-`control-plane-graph`'s `sha2 = "0.11"` guard keeps in the build.
+pinned at the hub's rev (`5a6cf32`). `control-plane-graph`'s
+`sha2 = "0.11"` guard gives `spareval` the version that it needs: the tests
+also bring `sha2` 0.10, through `testcontainers`.
 
 **What a request must carry.** `Authorization: Bearer <SI token>`, a
 Self-Issued ID Token the Consumer signed (ES256) with a key of its
