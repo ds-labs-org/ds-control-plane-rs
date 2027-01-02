@@ -63,7 +63,7 @@ tower = { version = "0.5", features = ["util"] }
 # Runs the real `eclipsedataspacetck/dsp-tck-runtime` container in
 # tests/dsp_tck.rs, same crate this project's sibling ds-sql-dps-rs uses for
 # the analogous DPS TCK test.
-testcontainers = "0.26"
+testcontainers = "0.29"
 # `LogConsumer::accept` returns a `BoxFuture`; the TCK container's own
 # process exit code is always 0 regardless of test outcome, so its stdout
 # has to be watched for failure lines instead (see tests/dsp_tck.rs).
