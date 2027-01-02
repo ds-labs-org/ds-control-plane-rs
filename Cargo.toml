@@ -45,14 +45,14 @@ ds-dcp-core-rs = { git = "https://github.com/ds-labs-org/ds-dcp-core-rs", rev = 
 
 # Decides who sees a dataset, and which offers are agreed to. Its adapter reads
 # the policies, or refuses them.
-odrl-engine = { package = "engine", git = "https://github.com/ds-labs-org/ds-odrl-engine-rs", rev = "259958040ab2821b074663aa2ac5ca5de7e9d6e8" }
-dsp-odrl-adapter = { git = "https://github.com/ds-labs-org/ds-odrl-engine-rs", rev = "259958040ab2821b074663aa2ac5ca5de7e9d6e8", features = ["dsp-ingest"] }
+odrl-engine = { package = "engine", git = "https://github.com/ds-labs-org/ds-odrl-engine-rs", rev = "c4e7208a4c053ba389fdc4359427774198b5a61f" }
+dsp-odrl-adapter = { git = "https://github.com/ds-labs-org/ds-odrl-engine-rs", rev = "c4e7208a4c053ba389fdc4359427774198b5a61f", features = ["dsp-ingest"] }
 
 # Contreforts-backed semantic storage (crates/control-plane-graph,
 # crates/control-plane-contreforts). Versions match ds-identity-hub-rs and
 # ds-sql-dps-rs.
 # `keyed-hash`: counterparties write to these stores. contreforts-config uses this one too.
-contreforts-oxdb = { git = "https://github.com/contreforts-ai/contreforts-oxdb", rev = "45c207fa83b9ad16c0ab72b788f9bbf0265cb90c", features = ["keyed-hash"] }
+contreforts-oxdb = { git = "https://github.com/contreforts-ai/contreforts-oxdb", rev = "1b967e5d412983b86635f68a7d046eb6de20abe2", features = ["keyed-hash"] }
 # In memory only: contreforts-core validates with it. Without its RocksDB backend.
 oxigraph = { version = "0.5", default-features = false }
 async-trait = "0.1"

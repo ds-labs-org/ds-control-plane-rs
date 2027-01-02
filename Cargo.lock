@@ -503,8 +503,11 @@ dependencies = [
  "chrono",
  "dirs",
  "reqwest",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
+ "serde_json_canonicalizer",
+ "sha2 0.11.3",
  "thiserror 2.0.32",
  "tokio",
  "urlencoding",
@@ -525,20 +528,22 @@ dependencies = [
 [[package]]
 name = "contreforts-oxdb"
 version = "0.1.0"
-source = "git+https://github.com/contreforts-ai/contreforts-oxdb?rev=45c207fa83b9ad16c0ab72b788f9bbf0265cb90c#45c207fa83b9ad16c0ab72b788f9bbf0265cb90c"
+source = "git+https://github.com/contreforts-ai/contreforts-oxdb?rev=1b967e5d412983b86635f68a7d046eb6de20abe2#1b967e5d412983b86635f68a7d046eb6de20abe2"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
  "crc32fast",
  "getrandom 0.4.4",
  "hashbrown 0.17.2",
+ "json-event-parser",
  "memmap2",
  "oxrdf",
  "oxrdfio",
  "oxsdatatypes",
+ "quick-xml",
  "rustc-hash",
  "siphasher",
- "spareval",
+ "spareval 0.2.10+contreforts.1",
  "spargebra",
  "sparopt",
  "thiserror 2.0.32",
@@ -920,7 +925,7 @@ dependencies = [
 [[package]]
 name = "dsp-odrl-adapter"
 version = "0.1.0"
-source = "git+https://github.com/ds-labs-org/ds-odrl-engine-rs?rev=259958040ab2821b074663aa2ac5ca5de7e9d6e8#259958040ab2821b074663aa2ac5ca5de7e9d6e8"
+source = "git+https://github.com/ds-labs-org/ds-odrl-engine-rs?rev=c4e7208a4c053ba389fdc4359427774198b5a61f#c4e7208a4c053ba389fdc4359427774198b5a61f"
 dependencies = [
  "engine",
  "serde",
@@ -978,7 +983,7 @@ dependencies = [
 [[package]]
 name = "engine"
 version = "0.1.0"
-source = "git+https://github.com/ds-labs-org/ds-odrl-engine-rs?rev=259958040ab2821b074663aa2ac5ca5de7e9d6e8#259958040ab2821b074663aa2ac5ca5de7e9d6e8"
+source = "git+https://github.com/ds-labs-org/ds-odrl-engine-rs?rev=c4e7208a4c053ba389fdc4359427774198b5a61f#c4e7208a4c053ba389fdc4359427774198b5a61f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2095,9 +2100,9 @@ dependencies = [
  "rustc-hash",
  "siphasher",
  "sparesults",
- "spareval",
+ "spareval 0.2.10",
  "spargebra",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2125,7 +2130,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "ryu-js",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2140,7 +2145,7 @@ dependencies = [
  "oxsdatatypes",
  "rand",
  "sha2 0.11.3",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2153,7 +2158,7 @@ dependencies = [
  "oxrdf",
  "oxrdfxml",
  "oxttl",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2166,7 +2171,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "quick-xml",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2176,7 +2181,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1be10653cd3233084af84f5c13956751749187bcc23893fb6a6648450b31700"
 dependencies = [
  "js-sys",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2189,7 +2194,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2855,8 +2860,21 @@ checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
  "dyn-clone",
  "ref-cast",
+ "schemars_derive",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -2939,6 +2957,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_derive_internals"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.15",
+]
+
+[[package]]
 name = "serde_json"
 version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2949,6 +2978,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_json_canonicalizer"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87f7bb64f8c7e9f783fdfe883b5fe93a90bee1597c63705baa91842c5f698620"
+dependencies = [
+ "ryu-js",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3183,7 +3223,7 @@ dependencies = [
  "memchr",
  "oxrdf",
  "quick-xml",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -3206,7 +3246,29 @@ dependencies = [
  "sparesults",
  "spargebra",
  "sparopt",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
+]
+
+[[package]]
+name = "spareval"
+version = "0.2.10+contreforts.1"
+source = "git+https://github.com/contreforts-ai/contreforts-oxdb?rev=1b967e5d412983b86635f68a7d046eb6de20abe2#1b967e5d412983b86635f68a7d046eb6de20abe2"
+dependencies = [
+ "hex",
+ "json-event-parser",
+ "md-5",
+ "oxiri",
+ "oxrdf",
+ "oxsdatatypes",
+ "rand",
+ "regex",
+ "rustc-hash",
+ "sha1",
+ "sha2 0.11.3",
+ "sparesults",
+ "spargebra",
+ "sparopt",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -3220,7 +3282,7 @@ dependencies = [
  "oxrdf",
  "peg",
  "rand",
- "thiserror 1.0.69",
+ "thiserror 2.0.32",
 ]
 
 [[package]]

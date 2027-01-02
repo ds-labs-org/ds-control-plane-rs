@@ -736,13 +736,17 @@ finalized a new one evicts the oldest finalized one rather than itself.
 
 ### Moving the store of an earlier release
 
+Since 2027-01-02 the server converts the encrypted secrets of its configuration when
+it opens them, and older releases then refuse `CONFIG_STORE_PATH`. Copy that directory
+before the update, with the server stopped: going back needs the copy.
+
 Before 2026-12-28 the stores were on oxnative, and earlier `GRAPH_STORE_PATH` was
 a RocksDB store. This release refuses these directories and leaves them as they
 are. To keep their content, stop the server, then convert each one to a new
 directory:
 
 ```bash
-cargo install --locked --git https://github.com/contreforts-ai/contreforts-oxdb --rev 45c207fa83b9ad16c0ab72b788f9bbf0265cb90c contreforts-oxdb-convert
+cargo install --locked --git https://github.com/contreforts-ai/contreforts-oxdb --rev 1b967e5d412983b86635f68a7d046eb6de20abe2 contreforts-oxdb-convert
 
 contreforts-oxdb-convert config <CONFIG_STORE_PATH> <new directory> --key <CONFIG_STORE_KEY_FILE>
 contreforts-oxdb-convert graph <GRAPH_STORE_PATH> <new directory>
