@@ -17,7 +17,7 @@ tracing = { workspace = true }
 chrono = { workspace = true }
 # Not used directly. Keeps a digest-0.11-compatible `sha2` in the build for
 # the SPARQL `HASH()` support (`spareval`), so that a crate pulling
-# in the older `sha2` 0.10 (e.g. via `p256`) cannot unify it away and break
+# in the older `sha2` 0.10 (e.g. `testcontainers`) cannot unify it away and break
 # its build: the exact failure ds-identity-hub-rs hit (see its
 # ARCHITECTURE.md, "Provenance: Contreforts").
 sha2 = "0.11"
